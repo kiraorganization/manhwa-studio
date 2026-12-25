@@ -1093,6 +1093,8 @@ function wireEvents() {
   $('#proposeRuleBtn').onclick = proposeRules;
   const lc = $('#learnChapterBtn');
   if (lc) lc.onclick = learnFromChapter;
+  const sp = $('#splitBtn');
+  if (sp) sp.onclick = openSplit;
   $('#ruleList').addEventListener('click', async e => {
     const btn = e.target.closest('[data-rule-act]');
     if (!btn) return;
@@ -1458,4 +1460,100 @@ function renderLearn() {
     '<div><small>التكبير</small><b>' + st.zoomStart + '× → ' + st.zoomEnd + '×</b></div>' +
     '</div>' +
     '<div class="hint">اتعلّمت من <b>' + st.edits + '</b> قرار' + (st.order ? ' + ' + st.order + ' إعادة ترتيب' : '') + '.</div>';
+}
+
+/* =========================================================
+   تقسيم يدوي للصورة الطويلة — كيرا هو اللي يحدد خطوط القطع
+   ========================================================= */
+let splitState = null;
+
+function openSplit() {
+  const p = curPanel();
+  if (!p || !p.imageId) { openModal('تقسيم يدوي', '<p>اختر لوحة فيها صورة الأول.</p>'); return; }
+  const img = S.imgEls.get(p.imageId);
+  if (!img || !img.width) { openModal('تقسيم يدوي', '<p>الصورة لسه بتتحمّل — جرّب تاني بعد لحظة.</p>'); return; }
+  splitState = { panelId: p.id, lines: [50] };
+  renderSplitModal();
+}
+
+function renderSplitModal() {
+  const p = curPanel();
+  const url = imgUrl(p.imageId);
+  openModal('تقسيم يدوي — ' + (p.name || 'لوحة'),
+    '<div class="split-wrap" id="splitWrap">' +
+    '<img class="split-img" id="splitImg" src="' + url + '" alt="">' +
+    splitState.lines.map((v, i) => '<div class="split-line" data-i="' + i + '" style="top:' + v + '%"><span class="split-knob">≡</span></div>').join('') +
+    '</div>' +
+    '<div class="hint">اسحب الخطوط بإيدك (أو بالماوس) لتحديد مواضع القطع. كل خط = قطع واحد.</div>',
+    '<button class="btn btn-sm" id="splitAdd">＋ خط قطع</button>' +
+    '<button class="btn btn-primary btn-sm" id="splitApply">قسّم إلى ' + (splitState.lines.length + 1) + ' لوحة</button>' +
+    '<button class="btn btn-ghost btn-sm" id="splitCancel">إلغاء</button>');
+  wireSplit();
+}
+
+function wireSplit() {
+  const wrap = $('#splitWrap');
+  if (!wrap) return;
+  let drag = null;
+  wrap.addEventListener('pointerdown', e => {
+    const line = e.target.closest('.split-line');
+    if (!line) return;
+    drag = { i: Number(line.dataset.i), line };
+    line.setPointerCapture && line.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const r = wrap.getBoundingClientRect();
+    let pct = ((e.clientY - r.top) / r.height) * 100;
+    pct = Math.max(1, Math.min(99, pct));
+    splitState.lines[drag.i] = Math.round(pct * 10) / 10;
+    drag.line.style.top = pct + '%';
+  });
+  const end = () => { if (drag) { drag = null; } };
+  wrap.addEventListener('pointerup', end);
+  wrap.addEventListener('pointercancel', end);
+  const add = $('#splitAdd');
+  if (add) add.onclick = () => {
+    const last = splitState.lines.length ? Math.max.apply(null, splitState.lines) : 0;
+    splitState.lines.push(Math.min(96, Math.round((last + 25) * 10) / 10));
+    renderSplitModal();
+  };
+  const cancel = $('#splitCancel');
+  if (cancel) cancel.onclick = () => { splitState = null; closeModal(); };
+  const apply = $('#splitApply');
+  if (apply) apply.onclick = () => applySplit();
+}
+
+async function applySplit() {
+  const p = curPanel(), c = curChapter();
+  if (!p || !c) return;
+  const img = S.imgEls.get(p.imageId);
+  if (!img) return;
+  const cuts = [0].concat(splitState.lines.slice().sort((a, b) => a - b).map(v => Math.round(v / 100 * img.height)), [img.height]);
+  const idx = c.panels.findIndex(x => x.id === p.id);
+  const made = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const y0 = cuts[i], y1 = cuts[i + 1];
+    const h = y1 - y0;
+    if (h < 20) continue;
+    const cv = document.createElement('canvas');
+    cv.width = img.width; cv.height = h;
+    const ctx = cv.getContext('2d');
+    ctx.drawImage(img, 0, y0, img.width, h, 0, 0, img.width, h);
+    const blob = await new Promise(r => cv.toBlob(b => r(b), 'image/jpeg', 0.9));
+    const imageId = uid('img');
+    await dbPut('images', { id: imageId, name: (p.name || 'لوحة') + ' · جزء ' + (i + 1), type: 'image/jpeg', blob, at: Date.now() });
+    const np = Object.assign({}, p, { id: uid('panel'), imageId, name: (p.name || 'لوحة') + ' · ' + (i + 1) });
+    made.push(np);
+  }
+  if (!made.length) { closeModal(); return; }
+  c.panels.splice(idx, 1, ...made);
+  S.panelId = made[0].id;
+  splitState = null;
+  closeModal();
+  await saveChapter();
+  await loadImageEls(c);
+  renderAll();
+  showBanner('قسّمت اللوحة يدويًا إلى ' + made.length + ' لوحة');
 }
