@@ -295,7 +295,7 @@ function defaultPanel(name, imageId) {
   return {
     id: uid('panel'), imageId, name,
     mode: (c && c.defaultMode) || 'full',
-    duration: 5, zoomStart: 1, zoomEnd: 1.08, speed: 1,
+    duration: 5, zoomStart: 1, zoomEnd: 1.0, speed: 1,
     posX: 0, posY: 0, transition: 'fade',
     subtitle: '', subtitleAt: 0, voice: ''
   };
