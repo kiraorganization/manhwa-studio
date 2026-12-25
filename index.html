@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#08070c">
 <title>KIRA Manhwa Studio</title>
-<link rel="stylesheet" href="styles.css?v=20261225b">
+<link rel="stylesheet" href="styles.css?v=20261225c">
 </head>
 <body>
 
@@ -126,6 +126,22 @@
       <ul class="modules" id="moduleList"></ul>
     </section>
 
+    <section class="card" id="renderCard">
+      <div class="card-head"><h2>إنتاج الفيديو</h2></div>
+      <div class="field">
+        <label for="renderVariant">نمط الفيديو</label>
+        <select id="renderVariant">
+          <option value="v2">تمويه + انتقالات</option>
+          <option value="v1">بسيط (أسود على الجانبين)</option>
+        </select>
+      </div>
+      <button class="btn btn-primary btn-block" id="renderBtn">🎬 اعمل الفيديو</button>
+      <div class="render-status hint" id="renderStatus">بيجهّز الفصل ويرفعه ويشغّل الرندر.</div>
+      <div class="bar" id="renderBar"><i></i></div>
+      <video id="renderVideo" controls playsinline preload="metadata" hidden></video>
+      <a class="btn btn-ghost btn-block" id="renderDownload" hidden download>⬇ تنزيل الفيديو</a>
+    </section>
+
     <section class="card">
       <div class="card-head"><h2>تصدير</h2></div>
       <div class="export-actions">
@@ -149,6 +165,6 @@
 
 <input type="file" id="fileInput" accept="image/*,application/pdf,.pdf" multiple hidden>
 
-<script src="app.js?v=20261225b"></script>
+<script src="app.js?v=20261225c"></script>
 </body>
 </html>

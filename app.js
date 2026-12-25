@@ -1557,3 +1557,111 @@ async function applySplit() {
   renderAll();
   showBanner('قسّمت اللوحة يدويًا إلى ' + made.length + ' لوحة');
 }
+
+/* ---------------- إنتاج الفيديو (worker → GitHub Actions) ---------------- */
+const RENDER_API = 'https://kira-render.smartalarm-kira.workers.dev';
+let renderPollTimer = null;
+
+function renderSet(status, pct) {
+  const st = document.getElementById('renderStatus');
+  const bar = document.querySelector('#renderBar > i');
+  if (st) st.textContent = status;
+  if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+}
+
+async function buildRenderZip(variant) {
+  const p = curProject(), c = curChapter();
+  if (!p || !c || !c.panels.length) throw new Error('افتح فصلًا فيه لوحات الأول.');
+  const files = [], panels = [];
+  let i = 0;
+  for (const x of c.panels) {
+    i++;
+    const rec = x.imageId ? await dbReq('images', 'readonly', st => st.get(x.imageId)) : null;
+    if (!rec || !rec.blob) throw new Error('صورة اللوحة ' + i + ' مش موجودة على الجهاز.');
+    const isPng = (rec.type || '').includes('png');
+    const name = 'images/p' + String(i).padStart(3, '0') + (isPng ? '.png' : '.jpg');
+    files.push({ name, data: new Uint8Array(await rec.blob.arrayBuffer()) });
+    panels.push({
+      order: i, file: name,
+      duration: Number(x.duration) || 5,
+      mode: x.mode || 'full',
+      zoomStart: Number(x.zoomStart) || 1,
+      zoomEnd: Number(x.zoomEnd) || 1,
+      posX: Number(x.posX) || 0,
+      posY: Number(x.posY) || 0,
+      speed: Number(x.speed) || 1,
+      transition: x.transition || 'fade'
+    });
+  }
+  const tl = {
+    render: 1, variant,
+    fps: 25, width: 1920, height: 1080,
+    chapter: { number: Number(c.number) || 1, title: c.title || '' },
+    panels
+  };
+  files.unshift({ name: 'timeline.json', data: new TextEncoder().encode(JSON.stringify(tl, null, 1)) });
+  return zipStore(files);
+}
+
+async function pollRender(runId, chapter, variant) {
+  let tries = 0;
+  const tick = async () => {
+    tries++;
+    let j;
+    try {
+      const r = await fetch(RENDER_API + '/status?run=' + encodeURIComponent(runId) + '&chapter=' + chapter + '&variant=' + variant, { cache: 'no-store' });
+      j = await r.json();
+    } catch (e) {
+      renderSet('بتابع الرندر… (' + tries + ')', 40 + Math.min(45, tries * 2));
+      return;
+    }
+    if (j.status === 'completed') {
+      if (j.conclusion === 'success' && j.videoUrl) {
+        clearInterval(renderPollTimer); renderPollTimer = null;
+        renderSet('خلص الفيديو ✅ (' + Math.round((j.size || 0) / 1048576) + ' ميجا)', 100);
+        const v = document.getElementById('renderVideo');
+        const d = document.getElementById('renderDownload');
+        v.hidden = false; v.src = j.videoUrl; v.load();
+        d.hidden = false; d.href = j.pagesUrl || j.videoUrl; d.target = '_blank'; d.rel = 'noopener';
+        const btn = document.getElementById('renderBtn'); if (btn) btn.disabled = false;
+      } else {
+        clearInterval(renderPollTimer); renderPollTimer = null;
+        renderSet('الرندر فشل (' + (j.conclusion || '?') + '). جرّب تاني أو قلّل اللوحات.', 100);
+        const btn = document.getElementById('renderBtn'); if (btn) btn.disabled = false;
+      }
+      return;
+    }
+    if (j.status === 'queued') renderSet('دور الرندر في الطابور… (' + tries + ')', 40 + Math.min(20, tries));
+    else renderSet('بينفّذ الرندر… (' + tries + ')', 45 + Math.min(45, tries * 1.5));
+  };
+  await tick();
+  if (!renderPollTimer && tries < 200) renderPollTimer = setInterval(tick, 5000);
+}
+
+async function startRender() {
+  const btn = document.getElementById('renderBtn');
+  const variant = (document.getElementById('renderVariant') || {}).value || 'v2';
+  try {
+    if (btn) btn.disabled = true;
+    const c = curChapter();
+    const chapter = Number((c && c.number) || 1);
+    renderSet('بجهّز اللوحات…', 5);
+    const blob = await buildRenderZip(variant);
+    renderSet('برفع الفصل (' + (blob.size / 1048576).toFixed(1) + ' ميجا)…', 20);
+    const res = await fetch(RENDER_API + '/render', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: blob });
+    const j = await res.json().catch(() => ({}));
+    if (!j.ok) throw new Error(j.error === 'upload_failed' ? 'الرفع اترفض من جيت هَب (' + (j.status || '') + ')' : (j.error || 'الرفع فشل'));
+    if (!j.run) throw new Error('الرفع تم لكن مفيش رندر بدأ. جرّب تاني.');
+    renderSet('بدأ الرندر (run #' + (j.run.number || j.run.id) + ')…', 35);
+    await pollRender(j.run.id, chapter, variant);
+  } catch (e) {
+    renderSet('خطأ: ' + (e && e.message ? e.message : e), 0);
+    if (btn) btn.disabled = false;
+  }
+}
+
+(function wireRenderCard() {
+  const btn = document.getElementById('renderBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => { startRender(); });
+})();
