@@ -1,10 +1,6 @@
 name: render-video
 
 on:
-  push:
-    paths:
-      - 'input.zip'
-      - '.github/workflows/render.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,6 +21,44 @@ jobs:
           mkdir -p work
           unzip -o input.zip -d work
           echo "images: $(ls work/images | wc -l)"
+      - name: Voice (Edge TTS)
+        run: |
+          pip install --quiet edge-tts
+          python3 - <<'PY'
+          import json, os, subprocess
+          from urllib.parse import quote
+          WORK = 'work'
+          path = os.path.join(WORK, 'timeline.json')
+          tl = json.load(open(path, encoding='utf-8'))
+          os.makedirs(os.path.join(WORK, 'audio'), exist_ok=True)
+          made = 0
+          fallback = []
+          for i, p in enumerate(tl['panels'], 1):
+              text = (p.get('voice') or '').strip()
+              if not text:
+                  continue
+              voice = p.get('voiceId') or 'ar-EG-ShakirNeural'
+              name = 'audio/a%03d.mp3' % i
+              out = os.path.join(WORK, name)
+              ok = False
+              for _ in range(2):
+                  r = subprocess.run(['edge-tts', '--voice', voice, '--text', text,
+                                      '--write-media', out], capture_output=True, text=True)
+                  if r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 2000:
+                      ok = True
+                      break
+              if not ok:
+                  url = ('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ar&q='
+                         + quote(text))
+                  subprocess.run(['curl', '-s', '-A', 'Mozilla/5.0', '-o', out, url])
+                  ok = os.path.exists(out) and os.path.getsize(out) > 2000
+                  fallback.append(i)
+              if ok:
+                  p['audio'] = name
+                  made += 1
+          json.dump(tl, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
+          print('EDGE_TTS=%d FALLBACK=%s' % (made, fallback))
+          PY
       - name: Render MP4
         run: |
           cat > /tmp/render.py <<'PYEOF'
@@ -147,7 +181,9 @@ jobs:
           git config user.email "render@users.noreply.github.com"
           git add -A renders
           git commit -m "render: $NAME" || echo "nothing to commit"
-          git push
+          git fetch origin main
+          git rebase origin/main || { git rebase --abort; git merge -X ours origin/main -m "merge renders"; }
+          git push || { sleep 3; git fetch origin main; git rebase origin/main; git push; }
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:

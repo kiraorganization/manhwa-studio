@@ -1572,6 +1572,8 @@ function renderSet(status, pct) {
 async function buildRenderZip(variant, withAudio, onProgress) {
   const p = curProject(), c = curChapter();
   if (!p || !c || !c.panels.length) throw new Error('افتح فصلًا فيه لوحات الأول.');
+  const voiceSel = document.getElementById('renderVoice');
+  const voiceId = (voiceSel && voiceSel.value) || 'ar-EG-ShakirNeural';
   const files = [], panels = [];
   let i = 0;
   for (const x of c.panels) {
@@ -1581,23 +1583,11 @@ async function buildRenderZip(variant, withAudio, onProgress) {
     const isPng = (rec.type || '').includes('png');
     const name = 'images/p' + String(i).padStart(3, '0') + (isPng ? '.png' : '.jpg');
     files.push({ name, data: new Uint8Array(await rec.blob.arrayBuffer()) });
-    let audioName = null;
-    const voice = String(x.voice || '').trim();
-    if (withAudio && voice) {
-      try {
-        const ar = await fetch(RENDER_API + '/tts', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: voice, lang: 'ar' })
-        });
-        if (ar.ok) {
-          audioName = 'audio/a' + String(i).padStart(3, '0') + '.mp3';
-          files.push({ name: audioName, data: new Uint8Array(await ar.arrayBuffer()) });
-        }
-      } catch (e) { /* skip this panel's voice */ }
-      if (onProgress) onProgress(i, c.panels.length);
-    }
     panels.push({
-      order: i, file: name, audio: audioName,
+      order: i,
+      file: name,
+      voice: withAudio ? String(x.voice || '').trim() : '',
+      voiceId: voiceId,
       duration: Number(x.duration) || 5,
       mode: x.mode || 'full',
       zoomStart: Number(x.zoomStart) || 1,
@@ -1607,6 +1597,7 @@ async function buildRenderZip(variant, withAudio, onProgress) {
       speed: Number(x.speed) || 1,
       transition: x.transition || 'fade'
     });
+    if (onProgress) onProgress(i, c.panels.length);
   }
   const tl = {
     render: 1, variant,
@@ -1616,6 +1607,15 @@ async function buildRenderZip(variant, withAudio, onProgress) {
   };
   files.unshift({ name: 'timeline.json', data: new TextEncoder().encode(JSON.stringify(tl, null, 1)) });
   return zipStore(files);
+}
+
+async function videoExists(chapter, variant) {
+  const name = 'ch' + chapter + (variant === 'v2' ? '-v2' : '');
+  const url = 'https://kiraorganization.github.io/manhwa-studio/renders/' + name + '.mp4?t=' + Date.now();
+  try {
+    const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    return r.ok ? url : null;
+  } catch (e) { return null; }
 }
 
 async function pollRender(runId, chapter, variant) {
@@ -1641,7 +1641,16 @@ async function pollRender(runId, chapter, variant) {
         const btn = document.getElementById('renderBtn'); if (btn) btn.disabled = false;
       } else {
         clearInterval(renderPollTimer); renderPollTimer = null;
-        renderSet('الرندر فشل (' + (j.conclusion || '?') + '). جرّب تاني أو قلّل اللوحات.', 100);
+        const alt = await videoExists(chapter, variant);
+        if (alt) {
+          renderSet('خلص الفيديو ✅ (اتأكدت من الملف المنشور)', 100);
+          const v = document.getElementById('renderVideo');
+          const d = document.getElementById('renderDownload');
+          v.hidden = false; v.src = alt; v.load();
+          d.hidden = false; d.href = alt; d.target = '_blank'; d.rel = 'noopener';
+        } else {
+          renderSet('الرندر فشل (' + (j.conclusion || '?') + '). جرّب تاني أو قلّل اللوحات.', 100);
+        }
         const btn = document.getElementById('renderBtn'); if (btn) btn.disabled = false;
       }
       return;
@@ -1662,9 +1671,9 @@ async function startRender() {
     if (btn) btn.disabled = true;
     const c = curChapter();
     const chapter = Number((c && c.number) || 1);
-    renderSet(withAudio ? 'بجهّز اللوحات والصوت…' : 'بجهّز اللوحات…', 5);
+    renderSet(withAudio ? 'بجهّز اللوحات (الصوت بيتعمل على السيرفر)…' : 'بجهّز اللوحات…', 5);
     const blob = await buildRenderZip(variant, withAudio, (i, n) => {
-      if (i % 3 === 0 || i === n) renderSet('بحوّل الجمل الصوتية لكلام… ' + i + '/' + n, 5 + Math.round((i / n) * 10));
+      if (i % 5 === 0 || i === n) renderSet('بجهّز اللوحات… ' + i + '/' + n, 5 + Math.round((i / n) * 10));
     });
     renderSet('برفع الفصل (' + (blob.size / 1048576).toFixed(1) + ' ميجا)…', 20);
     const res = await fetch(RENDER_API + '/render', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: blob });
@@ -1683,4 +1692,14 @@ async function startRender() {
   const btn = document.getElementById('renderBtn');
   if (!btn) return;
   btn.addEventListener('click', () => { startRender(); });
+  const sel = document.getElementById('renderVoice');
+  if (sel) {
+    try {
+      const saved = localStorage.getItem('kira_voice');
+      if (saved) sel.value = saved;
+    } catch (e) { /* ignore */ }
+    sel.addEventListener('change', () => {
+      try { localStorage.setItem('kira_voice', sel.value); } catch (e) { /* ignore */ }
+    });
+  }
 })();
