@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#08070c">
 <title>KIRA Manhwa Studio</title>
-<link rel="stylesheet" href="styles.css?v=20261226a">
+<link rel="stylesheet" href="styles.css?v=20261226b">
 </head>
 <body>
 
@@ -138,8 +138,12 @@
       <div class="field">
         <label for="renderVoice">صوت التعليق (Edge TTS)</label>
         <select id="renderVoice">
-          <option value="ar-EG-ShakirNeural">شاكر — صوت راجل مصري</option>
-          <option value="ar-EG-SalmaNeural">سلمى — صوت ست مصرية</option>
+          <option value="ar-EG-SalmaNeural">سلمى — ست مصرية</option>
+          <option value="ar-EG-ShakirNeural">شاكر — راجل مصري</option>
+          <option value="ar-SA-HamedNeural">حامد — راجل سعودي</option>
+          <option value="ar-SY-LaithNeural">ليث — راجل سوري</option>
+          <option value="ar-JO-TaimNeural">تيم — راجل أردني</option>
+          <option value="ar-LB-RamiNeural">رامي — راجل لبناني</option>
         </select>
       </div>
       <label class="chk"><input type="checkbox" id="renderAudio" checked> إضافة الصوت (الجمل الصوتية → كلام)</label>
@@ -173,6 +177,6 @@
 
 <input type="file" id="fileInput" accept="image/*,application/pdf,.pdf" multiple hidden>
 
-<script src="app.js?v=20261226a"></script>
+<script src="app.js?v=20261226b"></script>
 </body>
 </html>

@@ -1573,7 +1573,7 @@ async function buildRenderZip(variant, withAudio, onProgress) {
   const p = curProject(), c = curChapter();
   if (!p || !c || !c.panels.length) throw new Error('افتح فصلًا فيه لوحات الأول.');
   const voiceSel = document.getElementById('renderVoice');
-  const voiceId = (voiceSel && voiceSel.value) || 'ar-EG-ShakirNeural';
+  const voiceId = (voiceSel && voiceSel.value) || 'ar-EG-SalmaNeural';
   const files = [], panels = [];
   let i = 0;
   for (const x of c.panels) {

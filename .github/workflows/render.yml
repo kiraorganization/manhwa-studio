@@ -27,7 +27,9 @@ jobs:
           python3 - <<'PY'
           import json, os, subprocess, time
           from urllib.parse import quote
-          FALLBACK = {'ar-EG-ShakirNeural': ['ar-SA-HamedNeural', 'ar-EG-SalmaNeural']}
+          FALLBACK = {'ar-EG-ShakirNeural': ['ar-SA-HamedNeural', 'ar-EG-SalmaNeural'],
+                      'ar-EG-SalmaNeural': ['ar-SA-HamedNeural'],
+                      '_default': ['ar-SA-HamedNeural', 'ar-EG-SalmaNeural']}
           WORK = 'work'
           path = os.path.join(WORK, 'timeline.json')
           tl = json.load(open(path, encoding='utf-8'))
@@ -41,7 +43,7 @@ jobs:
               voice = p.get('voiceId') or 'ar-EG-ShakirNeural'
               name = 'audio/a%03d.mp3' % i
               out = os.path.join(WORK, name)
-              chain = [voice] + FALLBACK.get(voice, [])
+              chain = [voice] + FALLBACK.get(voice, FALLBACK.get('_default', []))
               ok = False
               for v in chain:
                   for _ in range(2):
