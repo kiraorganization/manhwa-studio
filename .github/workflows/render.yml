@@ -25,8 +25,9 @@ jobs:
         run: |
           pip install --quiet edge-tts
           python3 - <<'PY'
-          import json, os, subprocess
+          import json, os, subprocess, time
           from urllib.parse import quote
+          FALLBACK = {'ar-EG-ShakirNeural': ['ar-SA-HamedNeural', 'ar-EG-SalmaNeural']}
           WORK = 'work'
           path = os.path.join(WORK, 'timeline.json')
           tl = json.load(open(path, encoding='utf-8'))
@@ -40,12 +41,19 @@ jobs:
               voice = p.get('voiceId') or 'ar-EG-ShakirNeural'
               name = 'audio/a%03d.mp3' % i
               out = os.path.join(WORK, name)
+              chain = [voice] + FALLBACK.get(voice, [])
               ok = False
-              for _ in range(2):
-                  r = subprocess.run(['edge-tts', '--voice', voice, '--text', text,
-                                      '--write-media', out], capture_output=True, text=True)
-                  if r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 2000:
-                      ok = True
+              for v in chain:
+                  for _ in range(2):
+                      r = subprocess.run(['edge-tts', '--voice', v, '--text', text,
+                                          '--write-media', out], capture_output=True, text=True)
+                      if r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 2000:
+                          ok = True
+                          break
+                      time.sleep(1)
+                  if ok:
+                      if v != voice:
+                          print('VOICE_SWAP %s -> %s' % (voice, v))
                       break
               if not ok:
                   url = ('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ar&q='
