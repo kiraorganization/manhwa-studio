@@ -46,21 +46,23 @@ jobs:
               zexpr = f"{zs}+({ze}-{zs})*on/{max(1, D-1)}"
               zp = (f"zoompan=z='{zexpr}':x='(iw-iw/zoom)/2+({px}/100)*iw/zoom':"
                     f"y='(ih-ih/zoom)/2+({py}/100)*ih/zoom':d={D}:s={W}x{H}:fps={fps}")
+              base = src
               if mode == 'full':
-                  graph = (f"[0:v]split=2[s0][s1];"
-                           f"[s0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=32[bg];"
-                           f"[s1]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
-                           f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{zp}")
-              else:
-                  graph = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
-                           f"crop={W}:{H},{zp}")
+                  comp = os.path.join(WORK, 'comp-%03d.png' % int(p['order']))
+                  run(['ffmpeg','-y','-i',src,'-filter_complex',
+                       f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=32[bg];"
+                       f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
+                       f"[bg][fg]overlay=(W-w)/2:(H-h)/2",
+                       '-frames:v','1',comp])
+                  base = comp
+              vf = (f"scale={W}:{H}:force_original_aspect_ratio={'decrease' if mode=='full' else 'increase'},"
+                    f"{'' if mode=='full' else f'crop={W}:{H},'}{zp}")
               if p.get('transition') == 'fade' and clips:
-                  graph += ",fade=t=in:st=0:d=0.35"
-              graph += "[v]"
+                  vf += ",fade=t=in:st=0:d=0.35"
               out = os.path.join(WORK, 'clip-%03d.mp4' % int(p['order']))
-              run(['ffmpeg','-y','-loop','1','-i',src,'-filter_complex',graph,
-                   '-map','[v]','-frames:v',str(D),'-r',str(fps),'-c:v','libx264',
-                   '-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-an',out])
+              run(['ffmpeg','-y','-loop','1','-i',base,'-vf',vf,'-frames:v',str(D),
+                   '-r',str(fps),'-c:v','libx264','-preset','veryfast','-crf','23',
+                   '-pix_fmt','yuv420p','-an',out])
               clips.append(out)
           with open(os.path.join(WORK,'list.txt'),'w') as f:
               for c in clips: f.write("file '%s'\n" % os.path.abspath(c))
