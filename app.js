@@ -304,6 +304,7 @@ function renderInspector() {
     head.innerHTML = `<span>${AR(n)} لوحة محددة</span><b>تحكم جماعي</b>`;
     box.dataset.pid = '';
     box.dataset.bulk = '1';
+    box.dataset.selids = list.map(x => x.id).join(',');
     box.innerHTML = `
       <div class="field"><label>طريقة العرض</label>
         <select data-bulk="mode"><option value="">— بدون تغيير —</option>${Object.keys(MODES).map(k => `<option value="${k}">${MODES[k]}</option>`).join('')}</select></div>
@@ -345,6 +346,7 @@ function renderInspector() {
     <div class="field wide"><label>الجملة الصوتية المرتبطة</label>
       <input type="text" data-p="voice" value="${esc(p.voice || '')}" placeholder="الجملة من السرد المرتبطة بهذه اللوحة"></div>
     <div class="field wide"><button class="btn btn-danger btn-sm" id="delPanelBtn">حذف هذه اللوحة</button></div>`;
+  $$('[data-p]', box).forEach(el => { el.dataset.owner = p.id; });
 }
 
 /* ---------------- القواعد ---------------- */
@@ -1197,8 +1199,9 @@ function wireEvents() {
   fields.addEventListener('input', async e => {
     const el = e.target.closest('[data-p]');
     if (el) {
-      const p = curPanel(); if (!p) return;
-      if (fields.dataset.pid !== p.id) return;
+      const ch0 = curChapter();
+      const p = ch0 && ch0.panels.find(x => x.id === el.dataset.owner);
+      if (!p) return;
       const key = el.dataset.p;
       const heavy = applyField(p, key, el.value);
       if (el.type === 'range') {
@@ -1215,7 +1218,8 @@ function wireEvents() {
     if (bulk && bulk.tagName === 'INPUT' && bulk.value !== '') {
       const c = curChapter(); if (!c) return;
       const v = bulk.dataset.bulk;
-      c.panels.forEach(p => { if (S.selected.has(p.id)) applyField(p, v, bulk.value); });
+      const ids = (fields.dataset.selids || '').split(',').filter(Boolean);
+      c.panels.forEach(p => { if (ids.includes(p.id)) applyField(p, v, bulk.value); });
       await saveChapter();
       renderLibrary(); renderTimeline(); drawScene(S.playT); syncTimeUI(); renderMonitorBar();
     }
@@ -1223,8 +1227,9 @@ function wireEvents() {
   fields.addEventListener('change', async e => {
     const el = e.target.closest('[data-p]');
     if (el) {
-      const p = curPanel(); if (!p) return;
-      if (fields.dataset.pid !== p.id) return;
+      const ch0 = curChapter();
+      const p = ch0 && ch0.panels.find(x => x.id === el.dataset.owner);
+      if (!p) return;
       const key = el.dataset.p;
       applyField(p, key, el.value);
       await saveChapter();
@@ -1237,7 +1242,8 @@ function wireEvents() {
     if (bulk && bulk.value !== '') {
       const c = curChapter(); if (!c) return;
       const v = bulk.dataset.bulk;
-      c.panels.forEach(p => { if (S.selected.has(p.id)) applyField(p, v, bulk.value); });
+      const ids = (fields.dataset.selids || '').split(',').filter(Boolean);
+      c.panels.forEach(p => { if (ids.includes(p.id)) applyField(p, v, bulk.value); });
       await saveChapter();
       renderLibrary(); renderTimeline(); drawScene(S.playT); syncTimeUI(); renderMonitorBar();
     }
