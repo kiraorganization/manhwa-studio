@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#08070c">
+<title>KIRA Manhwa Studio</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ============ الشريط العلوي ============ -->
+  <header class="appbar">
+    <div class="appbar-side">
+      <button class="ico" id="homeBtn" title="الرئيسية" aria-label="الرئيسية">⌂</button>
+      <nav class="menu" id="mainMenu">
+        <div class="menu-wrap">
+          <button class="menu-item" data-menu="import">استيراد</button>
+          <div class="drop" id="drop-import" hidden>
+            <button data-act="add-images">إضافة صور…</button>
+            <button data-act="demo-images">صور تجريبية</button>
+          </div>
+        </div>
+        <div class="menu-wrap">
+          <button class="menu-item active" data-menu="edit">تحرير</button>
+          <div class="drop" id="drop-edit" hidden>
+            <button data-act="select-all">تحديد كل اللوحات</button>
+            <button data-act="clear-sel">إلغاء التحديد</button>
+            <button data-act="propose-rule">اقتراح قاعدة تعلّم</button>
+            <button data-act="del-selected">حذف المحدد</button>
+          </div>
+        </div>
+        <div class="menu-wrap">
+          <button class="menu-item" data-menu="export">تصدير</button>
+          <div class="drop" id="drop-export" hidden>
+            <button data-act="export-chapter">Timeline JSON — الفصل</button>
+            <button data-act="export-project">Timeline JSON — المشروع كامل</button>
+          </div>
+        </div>
+      </nav>
+    </div>
+    <div class="appbar-title" id="appTitle">استوديو المانهوا — تحرير</div>
+    <div class="appbar-side end">
+      <span class="chip" id="saveState">جاهز</span>
+      <button class="ico" id="modulesBtn" title="وحدات النظام" aria-label="وحدات النظام">⚙</button>
+      <button class="ico" id="newProjectBtn" title="مشروع جديد" aria-label="مشروع جديد">＋</button>
+    </div>
+  </header>
+
+  <!-- ============ شريط السياق ============ -->
+  <div class="ctxbar">
+    <div class="ctx-side">
+      <div class="ctx-wrap">
+        <button class="ctx-item" id="projBtn"><span class="ctx-k">المشروع:</span><b id="projName">—</b><span class="caret">⌄</span></button>
+        <div class="drop" id="drop-proj" hidden></div>
+      </div>
+      <div class="ctx-wrap">
+        <button class="ctx-item" id="chapBtn"><span class="ctx-k">الفصل:</span><b id="chapName">—</b><span class="caret">⌄</span></button>
+        <div class="drop" id="drop-chap" hidden></div>
+      </div>
+      <span class="badge" id="libCount">المكتبة: 0</span>
+      <span class="ctx-dim" id="libFolder">اللوحات</span>
+      <span class="ctx-dim pin" title="مثبّت">📌</span>
+    </div>
+    <div class="ctx-mid">
+      <span class="ctx-item static">البرنامج: <b id="progName">—</b></span>
+      <span class="ctx-item static">المصدر: <b id="srcName">—</b></span>
+    </div>
+    <div class="ctx-side end">
+      <span class="ctx-dim">مُركّب العرض</span>
+      <button class="ctx-item" id="shortcutsBtn">اختصارات لوحة المفاتيح<span class="caret">⌄</span></button>
+    </div>
+  </div>
+
+  <!-- ============ منطقة العمل ============ -->
+  <main class="workspace">
+
+    <!-- مكتبة الميديا -->
+    <section class="pane lib">
+      <div class="pane-head">
+        <span class="file-ico">▤</span>
+        <span class="pane-title" id="projFileName">MANHWA.pyprj</span>
+      </div>
+      <div class="lib-tools">
+        <div class="lib-search">
+          <span class="search-ico">⌕</span>
+          <input id="libSearch" placeholder="بحث في المكتبة" aria-label="بحث في المكتبة">
+        </div>
+        <span class="lib-sel" id="libSelInfo">٠ من ٠ عنصرًا محددًا</span>
+      </div>
+      <div class="lib-grid" id="libGrid"></div>
+    </section>
+
+    <!-- شاشة المعاينة -->
+    <section class="pane viewer">
+      <div class="monitor"><canvas id="previewCanvas" width="1280" height="720"></canvas></div>
+      <div class="viewer-bar">
+        <span class="tc live" id="tcCurrent">00:00:00:00</span>
+        <button class="dd" id="fitBtn" title="طريقة ملاءمة الصورة">ملاءمة <span class="caret">⌄</span></button>
+        <span class="grow"></span>
+        <button class="dd" id="qualityBtn" title="جودة المعاينة">كاملة <span class="caret">⌄</span></button>
+        <span class="mini-ico" id="fitIcon" title="ملاءمة">🔧</span>
+        <span class="tc dim" id="tcTotal">00:00:00:00</span>
+      </div>
+      <input type="range" id="scrub" min="0" max="1" step="0.01" value="0" aria-label="شريط التقدم">
+      <div class="transport">
+        <button class="tbtn" id="toStartBtn" title="إلى البداية">⏮</button>
+        <button class="tbtn" id="prevBtn" title="اللوحة السابقة">◀</button>
+        <button class="tbtn play" id="playBtn" title="تشغيل">▶</button>
+        <button class="tbtn" id="nextBtn" title="اللوحة التالية">▶❘</button>
+        <button class="tbtn" id="toEndBtn" title="إلى النهاية">⏭</button>
+        <span class="tsep"></span>
+        <button class="tbtn" id="zoomOutBtn" title="تصغير الخط الزمني">−</button>
+        <button class="tbtn" id="zoomInBtn" title="تكبير الخط الزمني">＋</button>
+        <span class="grow"></span>
+        <span class="tinfo" id="playInfo">متوقف</span>
+      </div>
+    </section>
+
+    <!-- لوحة الخصائص -->
+    <section class="pane inspector">
+      <div class="tabs">
+        <button class="tab active" data-tab="props">الخصائص</button>
+        <button class="tab" data-tab="rules">القواعد</button>
+        <button class="tab" data-tab="modules">الوحدات</button>
+      </div>
+
+      <div class="tab-body" id="tabProps">
+        <div class="insp-head" id="inspHead">[لم تُحدَّد لوحة]</div>
+        <div class="fields" id="panelFields"></div>
+      </div>
+
+      <div class="tab-body" id="tabRules" hidden>
+        <div class="insp-head">قواعد التعلم</div>
+        <p class="hint">التعديلات تتحول إلى قواعد تقترحها الأداة، وأنت تعتمدها أو تتجاهلها.</p>
+        <button class="btn btn-sm" id="proposeRuleBtn">اقترح قاعدة من التعديلات</button>
+        <ul class="rules" id="ruleList"></ul>
+      </div>
+
+      <div class="tab-body" id="tabModules" hidden>
+        <div class="insp-head">وحدات النظام</div>
+        <ul class="modules" id="moduleList"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ التايم لاين ============ -->
+  <section class="timeline">
+    <div class="tl-tools">
+      <button class="ttool active" title="تحديد">▲</button>
+      <button class="ttool" title="قصّ">✂</button>
+      <button class="ttool" title="تحريك">✥</button>
+      <button class="ttool" title="تكبير">⌕</button>
+      <button class="ttool" title="إضافة علامة">⚑</button>
+      <button class="ttool" title="حذف">🗑</button>
+    </div>
+    <div class="tl-main">
+      <div class="tl-head">
+        <span class="tl-title">البرنامج</span>
+        <span class="tl-prog" id="tlTitle">—</span>
+        <span class="tc tiny" id="tlTC">00:00:00:00</span>
+        <span class="grow"></span>
+        <span class="tl-zoom" id="tlZoomLabel">14 بكسل/ث</span>
+      </div>
+      <div class="tl-body">
+        <div class="tl-labels" id="trackLabels"></div>
+        <div class="tl-scroll" id="tlScroll">
+          <div class="tl-inner" id="tlInner">
+            <div class="ruler" id="ruler"></div>
+            <div class="lanes" id="lanes"></div>
+            <div class="playhead" id="playhead"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head"><h3 id="modalTitle">—</h3><button class="ico" id="modalClose" aria-label="إغلاق">✕</button></div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<input type="file" id="fileInput" accept="image/*" multiple hidden>
+<script src="app.js"></script>
+</body>
+</html>
