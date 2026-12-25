@@ -1,2 +1,0 @@
-duration=230.000000
-panels=46
