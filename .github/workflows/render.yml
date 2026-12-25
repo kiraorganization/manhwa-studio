@@ -48,12 +48,12 @@ jobs:
                     f"y='(ih-ih/zoom)/2+({py}/100)*ih/zoom':d={D}:s={W}x{H}:fps={fps}")
               base = src
               if mode == 'full':
-                  comp = os.path.join(WORK, 'comp-%03d.png' % int(p['order']))
+                  comp = os.path.join(WORK, 'comp-%03d.jpg' % int(p['order']))
                   run(['ffmpeg','-y','-i',src,'-filter_complex',
                        f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=32[bg];"
                        f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
-                       f"[bg][fg]overlay=(W-w)/2:(H-h)/2",
-                       '-frames:v','1',comp])
+                       f"[bg][fg]overlay=(W-w)/2:(H-h)/2,format=rgb24",
+                       '-frames:v','1','-q:v','2',comp])
                   base = comp
               vf = (f"scale={W}:{H}:force_original_aspect_ratio={'decrease' if mode=='full' else 'increase'},"
                     f"{'' if mode=='full' else f'crop={W}:{H},'}{zp}")
@@ -64,11 +64,16 @@ jobs:
                    '-r',str(fps),'-c:v','libx264','-preset','veryfast','-crf','23',
                    '-pix_fmt','yuv420p','-an',out])
               clips.append(out)
+              if len(clips) == 1:
+                  st = subprocess.run(['ffmpeg','-i',out,'-vf','signalstats,metadata=print',
+                                       '-frames:v','1','-f','null','-'],capture_output=True,text=True)
+                  print('CLIP1_STATS', [l for l in st.stderr.splitlines() if 'YAVG' in l][:2], flush=True)
           with open(os.path.join(WORK,'list.txt'),'w') as f:
               for c in clips: f.write("file '%s'\n" % os.path.abspath(c))
           out = os.path.join(WORK,'out.mp4')
           run(['ffmpeg','-y','-f','concat','-safe','0','-i',os.path.join(WORK,'list.txt'),
-               '-c','copy','-movflags','+faststart',out])
+               '-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p',
+               '-r',str(fps),'-movflags','+faststart',out])
           d = subprocess.run(['ffprobe','-v','error','-show_entries','format=duration',
                               '-of','default=nw=1:nk=1',out],capture_output=True,text=True).stdout.strip()
           print('RENDER_DURATION=' + d); print('RENDER_PANELS=%d' % len(clips))
