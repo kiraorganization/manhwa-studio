@@ -1,0 +1,81 @@
+name: render-video
+
+on:
+  push:
+    paths:
+      - 'input.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check ffmpeg
+        run: ffmpeg -version | head -2
+      - name: Unzip input
+        run: |
+          mkdir -p work
+          unzip -o input.zip -d work
+          echo "images: $(ls work/images | wc -l)"
+          head -c 300 work/timeline.json
+      - name: Render MP4
+        run: |
+          cat > /tmp/render.py <<'PYEOF'
+          import json, os, subprocess
+          WORK = 'work'
+          def run(cmd):
+              print('+', ' '.join(cmd), flush=True)
+              subprocess.run(cmd, check=True)
+          tl = json.load(open(os.path.join(WORK, 'timeline.json'), encoding='utf-8'))
+          fps = int(tl.get('fps', 25))
+          W = int(tl.get('width', 1920)); H = int(tl.get('height', 1080))
+          clips = []
+          for p in tl['panels']:
+              dur = float(p.get('duration', 5)); D = max(1, round(dur * fps))
+              src = os.path.join(WORK, p['file'])
+              zs = float(p.get('zoomStart', 1.0)); ze = float(p.get('zoomEnd', 1.0))
+              px = float(p.get('posX', 0)); py = float(p.get('posY', 0))
+              fit = 'decrease' if p.get('mode', 'full') == 'full' else 'increase'
+              zexpr = f"{zs}+({ze}-{zs})*on/{max(1, D-1)}"
+              vf = (f"scale={W}:{H}:force_original_aspect_ratio={fit},"
+                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,"
+                    f"zoompan=z='{zexpr}':x='(iw-iw/zoom)/2+({px}/100)*iw/zoom':"
+                    f"y='(ih-ih/zoom)/2+({py}/100)*ih/zoom':d={D}:s={W}x{H}:fps={fps}")
+              if p.get('transition') == 'fade' and clips:
+                  vf += ",fade=t=in:st=0:d=0.35"
+              out = os.path.join(WORK, 'clip-%03d.mp4' % int(p['order']))
+              run(['ffmpeg','-y','-loop','1','-i',src,'-vf',vf,'-frames:v',str(D),
+                   '-r',str(fps),'-c:v','libx264','-preset','veryfast','-crf','23',
+                   '-pix_fmt','yuv420p','-an',out])
+              clips.append(out)
+          with open(os.path.join(WORK,'list.txt'),'w') as f:
+              for c in clips: f.write("file '%s'\n" % os.path.abspath(c))
+          out = os.path.join(WORK,'out.mp4')
+          run(['ffmpeg','-y','-f','concat','-safe','0','-i',os.path.join(WORK,'list.txt'),
+               '-c','copy','-movflags','+faststart',out])
+          d = subprocess.run(['ffprobe','-v','error','-show_entries','format=duration',
+                              '-of','default=nw=1:nk=1',out],capture_output=True,text=True).stdout.strip()
+          print('RENDER_DURATION=' + d); print('RENDER_PANELS=%d' % len(clips))
+          open(os.path.join(WORK,'render-info.txt'),'w').write('duration=%s\npanels=%d\n' % (d,len(clips)))
+          PYEOF
+          python3 /tmp/render.py
+      - name: Publish to renders/
+        run: |
+          NAME="ch$(python3 -c "import json;print(json.load(open('work/timeline.json'))['chapter']['number'])")"
+          mkdir -p renders
+          cp work/out.mp4 "renders/$NAME.mp4"
+          cp work/render-info.txt "renders/$NAME.txt"
+          git config user.name "kira-render"
+          git config user.email "render@users.noreply.github.com"
+          git add renders
+          git commit -m "render: $NAME" || echo "nothing to commit"
+          git push
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-mp4
+          path: work/out.mp4
