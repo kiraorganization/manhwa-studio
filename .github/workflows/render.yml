@@ -24,7 +24,6 @@ jobs:
           mkdir -p work
           unzip -o input.zip -d work
           echo "images: $(ls work/images | wc -l)"
-          head -c 300 work/timeline.json
       - name: Render MP4
         run: |
           cat > /tmp/render.py <<'PYEOF'
@@ -36,24 +35,32 @@ jobs:
           tl = json.load(open(os.path.join(WORK, 'timeline.json'), encoding='utf-8'))
           fps = int(tl.get('fps', 25))
           W = int(tl.get('width', 1920)); H = int(tl.get('height', 1080))
+          burn = bool(tl.get('burnSubtitles', False))
           clips = []
           for p in tl['panels']:
               dur = float(p.get('duration', 5)); D = max(1, round(dur * fps))
               src = os.path.join(WORK, p['file'])
               zs = float(p.get('zoomStart', 1.0)); ze = float(p.get('zoomEnd', 1.0))
               px = float(p.get('posX', 0)); py = float(p.get('posY', 0))
-              fit = 'decrease' if p.get('mode', 'full') == 'full' else 'increase'
+              mode = p.get('mode', 'full')
               zexpr = f"{zs}+({ze}-{zs})*on/{max(1, D-1)}"
-              vf = (f"scale={W}:{H}:force_original_aspect_ratio={fit},"
-                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,"
-                    f"zoompan=z='{zexpr}':x='(iw-iw/zoom)/2+({px}/100)*iw/zoom':"
+              zp = (f"zoompan=z='{zexpr}':x='(iw-iw/zoom)/2+({px}/100)*iw/zoom':"
                     f"y='(ih-ih/zoom)/2+({py}/100)*ih/zoom':d={D}:s={W}x{H}:fps={fps}")
+              if mode == 'full':
+                  graph = (f"[0:v]split=2[s0][s1];"
+                           f"[s0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=32[bg];"
+                           f"[s1]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
+                           f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{zp}")
+              else:
+                  graph = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
+                           f"crop={W}:{H},{zp}")
               if p.get('transition') == 'fade' and clips:
-                  vf += ",fade=t=in:st=0:d=0.35"
+                  graph += ",fade=t=in:st=0:d=0.35"
+              graph += "[v]"
               out = os.path.join(WORK, 'clip-%03d.mp4' % int(p['order']))
-              run(['ffmpeg','-y','-loop','1','-i',src,'-vf',vf,'-frames:v',str(D),
-                   '-r',str(fps),'-c:v','libx264','-preset','veryfast','-crf','23',
-                   '-pix_fmt','yuv420p','-an',out])
+              run(['ffmpeg','-y','-loop','1','-i',src,'-filter_complex',graph,
+                   '-map','[v]','-frames:v',str(D),'-r',str(fps),'-c:v','libx264',
+                   '-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-an',out])
               clips.append(out)
           with open(os.path.join(WORK,'list.txt'),'w') as f:
               for c in clips: f.write("file '%s'\n" % os.path.abspath(c))
@@ -72,9 +79,11 @@ jobs:
           mkdir -p renders
           cp work/out.mp4 "renders/$NAME.mp4"
           cp work/render-info.txt "renders/$NAME.txt"
+          ls -1t renders/*.mp4 2>/dev/null | tail -n +4 | xargs -r rm -f
+          ls -1t renders/*.txt 2>/dev/null | tail -n +4 | xargs -r rm -f
           git config user.name "kira-render"
           git config user.email "render@users.noreply.github.com"
-          git add renders
+          git add -A renders
           git commit -m "render: $NAME" || echo "nothing to commit"
           git push
       - name: Upload artifact
