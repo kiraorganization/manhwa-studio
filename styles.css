@@ -301,3 +301,5 @@ small{font-size:11px;color:var(--txt-dim)}
 .bar > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg,#7c3aed,#a855f7); transition: width .4s ease; }
 #renderVideo { width: 100%; border-radius: 12px; margin: 8px 0; background: #000; }
 #renderCard .btn-block { width: 100%; }
+.chk { display: flex; align-items: center; gap: 8px; margin: 6px 0 12px; font-size: 13px; color: var(--muted, #b9b3c9); }
+.chk input { width: 18px; height: 18px; accent-color: #a855f7; }

@@ -1569,7 +1569,7 @@ function renderSet(status, pct) {
   if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
 }
 
-async function buildRenderZip(variant) {
+async function buildRenderZip(variant, withAudio, onProgress) {
   const p = curProject(), c = curChapter();
   if (!p || !c || !c.panels.length) throw new Error('افتح فصلًا فيه لوحات الأول.');
   const files = [], panels = [];
@@ -1581,8 +1581,23 @@ async function buildRenderZip(variant) {
     const isPng = (rec.type || '').includes('png');
     const name = 'images/p' + String(i).padStart(3, '0') + (isPng ? '.png' : '.jpg');
     files.push({ name, data: new Uint8Array(await rec.blob.arrayBuffer()) });
+    let audioName = null;
+    const voice = String(x.voice || '').trim();
+    if (withAudio && voice) {
+      try {
+        const ar = await fetch(RENDER_API + '/tts', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: voice, lang: 'ar' })
+        });
+        if (ar.ok) {
+          audioName = 'audio/a' + String(i).padStart(3, '0') + '.mp3';
+          files.push({ name: audioName, data: new Uint8Array(await ar.arrayBuffer()) });
+        }
+      } catch (e) { /* skip this panel's voice */ }
+      if (onProgress) onProgress(i, c.panels.length);
+    }
     panels.push({
-      order: i, file: name,
+      order: i, file: name, audio: audioName,
       duration: Number(x.duration) || 5,
       mode: x.mode || 'full',
       zoomStart: Number(x.zoomStart) || 1,
@@ -1641,12 +1656,16 @@ async function pollRender(runId, chapter, variant) {
 async function startRender() {
   const btn = document.getElementById('renderBtn');
   const variant = (document.getElementById('renderVariant') || {}).value || 'v2';
+  const audioBox = document.getElementById('renderAudio');
+  const withAudio = audioBox ? !!audioBox.checked : true;
   try {
     if (btn) btn.disabled = true;
     const c = curChapter();
     const chapter = Number((c && c.number) || 1);
-    renderSet('بجهّز اللوحات…', 5);
-    const blob = await buildRenderZip(variant);
+    renderSet(withAudio ? 'بجهّز اللوحات والصوت…' : 'بجهّز اللوحات…', 5);
+    const blob = await buildRenderZip(variant, withAudio, (i, n) => {
+      if (i % 3 === 0 || i === n) renderSet('بحوّل الجمل الصوتية لكلام… ' + i + '/' + n, 5 + Math.round((i / n) * 10));
+    });
     renderSet('برفع الفصل (' + (blob.size / 1048576).toFixed(1) + ' ميجا)…', 20);
     const res = await fetch(RENDER_API + '/render', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: blob });
     const j = await res.json().catch(() => ({}));
