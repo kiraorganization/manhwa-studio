@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'input.zip'
+      - '.github/workflows/render.yml'
   workflow_dispatch:
 
 permissions:
