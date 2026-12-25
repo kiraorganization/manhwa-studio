@@ -1,0 +1,1102 @@
+'use strict';
+
+/* =========================================================
+   KIRA Manhwa Studio — المرحلة ١ (الأساس) + المرحلة ٣ (Panel Director)
+   تخزين محلي IndexedDB · بدون مكتبات خارجية · عربي RTL
+   ========================================================= */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtTime = t => {
+  t = Math.max(0, t || 0);
+  const m = Math.floor(t / 60), s = Math.floor(t % 60);
+  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+};
+
+const MODES = {
+  full: 'العرض الكامل',
+  focus: 'التركيز على جزء',
+  two: 'عرض لوحتين معاً',
+  cinematic: 'الحركة السينمائية'
+};
+const TRANS = { cut: 'قطع', fade: 'تلاشي', slide: 'انزلاق', zoom: 'تكبير' };
+const ASPECTS = { '16:9': { w: 1280, h: 720 }, '9:16': { w: 720, h: 1280 } };
+
+const S = {
+  projects: [], chapters: [], rules: [],
+  imgEls: new Map(), urls: new Map(),
+  projectId: null, chapterId: null, panelId: null,
+  playing: false, playT: 0, raf: null, drag: null
+};
+
+let db = null;
+
+/* ---------------- IndexedDB ---------------- */
+function openDB() {
+  return new Promise((res, rej) => {
+    const req = indexedDB.open('kira-manhwa-studio', 1);
+    req.onupgradeneeded = e => {
+      const d = e.target.result;
+      if (!d.objectStoreNames.contains('projects')) d.createObjectStore('projects', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('chapters')) {
+        const s = d.createObjectStore('chapters', { keyPath: 'id' });
+        s.createIndex('projectId', 'projectId');
+      }
+      if (!d.objectStoreNames.contains('images')) d.createObjectStore('images', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('rules')) {
+        const s = d.createObjectStore('rules', { keyPath: 'id' });
+        s.createIndex('projectId', 'projectId');
+      }
+    };
+    req.onsuccess = e => { db = e.target.result; res(db); };
+    req.onerror = () => rej(req.error);
+  });
+}
+function dbReq(store, mode, fn) {
+  return new Promise((res, rej) => {
+    const t = db.transaction(store, mode);
+    const st = t.objectStore(store);
+    let r;
+    try { r = fn(st); } catch (err) { rej(err); return; }
+    t.oncomplete = () => res(r && 'result' in r ? r.result : undefined);
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error);
+  });
+}
+const dbAll = s => dbReq(s, 'readonly', st => st.getAll());
+const dbPut = (s, v) => dbReq(s, 'readwrite', st => st.put(v));
+const dbDel = (s, k) => dbReq(s, 'readwrite', st => st.delete(k));
+
+function flashSaved(msg) {
+  const el = $('#saveState');
+  if (!el) return;
+  el.textContent = 'جارٍ الحفظ…';
+  el.className = 'chip';
+  clearTimeout(flashSaved._t);
+  flashSaved._t = setTimeout(() => {
+    el.textContent = msg || 'محفوظ تلقائيًا · IndexedDB';
+    el.className = 'chip chip-ok';
+  }, 320);
+}
+
+/* ---------------- الحالة الحالية ---------------- */
+const curProject = () => S.projects.find(p => p.id === S.projectId) || null;
+const curChapter = () => S.chapters.find(c => c.id === S.chapterId) || null;
+const curPanel = () => { const c = curChapter(); return c ? (c.panels.find(p => p.id === S.panelId) || null) : null; };
+const aspectOf = () => (curProject() && curProject().aspect) || '16:9';
+
+function chapterTotal(ch) {
+  if (!ch || !ch.panels.length) return 0;
+  return ch.panels.reduce((a, p) => a + Math.max(0.3, Number(p.duration) || 5), 0);
+}
+
+/* ---------------- حفظ ---------------- */
+async function saveProject() { const p = curProject(); if (p) { p.updatedAt = Date.now(); await dbPut('projects', p); flashSaved(); } }
+async function saveChapter() { const c = curChapter(); if (c) { c.updatedAt = Date.now(); await dbPut('chapters', c); flashSaved(); } }
+async function saveRule(r) { await dbPut('rules', r); flashSaved(); }
+
+/* ---------------- الصور ---------------- */
+function imgUrl(imageId) {
+  if (S.urls.has(imageId)) return S.urls.get(imageId);
+  return '';
+}
+async function loadImageEls(ch) {
+  if (!ch) return;
+  for (const p of ch.panels) {
+    if (!p.imageId || S.imgEls.has(p.imageId)) continue;
+    const rec = await dbReq('images', 'readonly', st => st.get(p.imageId));
+    if (!rec || !rec.blob) continue;
+    const url = URL.createObjectURL(rec.blob);
+    S.urls.set(p.imageId, url);
+    const img = new Image();
+    img.src = url;
+    await new Promise(r => { img.onload = r; img.onerror = r; });
+    S.imgEls.set(p.imageId, img);
+  }
+}
+
+/* ---------------- المشاريع والفصول ---------------- */
+async function loadAll() {
+  S.projects = (await dbAll('projects')).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  S.chapters = await dbAll('chapters');
+  S.rules = (await dbAll('rules')).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  if (!S.projects.find(p => p.id === S.projectId)) S.projectId = S.projects[0] ? S.projects[0].id : null;
+  const projChapters = S.chapters.filter(c => c.projectId === S.projectId)
+    .sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0));
+  if (!projChapters.find(c => c.id === S.chapterId)) S.chapterId = projChapters[0] ? projChapters[0].id : null;
+  const ch = curChapter();
+  if (!ch || !ch.panels.find(p => p.id === S.panelId)) S.panelId = ch && ch.panels[0] ? ch.panels[0].id : null;
+}
+
+function renderProjects() {
+  const ul = $('#projectList');
+  if (!S.projects.length) {
+    ul.innerHTML = '<li class="empty">لا مشاريع بعد — ابدأ بمشروع جديد</li>';
+    return;
+  }
+  ul.innerHTML = S.projects.map(p => {
+    const n = S.chapters.filter(c => c.projectId === p.id).length;
+    return `<li data-id="${p.id}" class="${p.id === S.projectId ? 'active' : ''}">
+      <div class="li-main">
+        <span class="li-title">${esc(p.name)}</span>
+        <span class="li-sub">${n} فصل · ${esc(p.source || 'بدون مصدر')}</span>
+      </div>
+      <button class="li-x" data-act="del-project" title="حذف المشروع">✕</button>
+    </li>`;
+  }).join('');
+}
+
+function renderChapters() {
+  const ul = $('#chapterList');
+  const hint = $('#chapterHint');
+  const p = curProject();
+  if (!p) { ul.innerHTML = '<li class="empty">اختر مشروعًا أولًا</li>'; hint.textContent = ''; return; }
+  hint.textContent = 'فصول «' + p.name + '»';
+  const list = S.chapters.filter(c => c.projectId === p.id)
+    .sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0));
+  if (!list.length) { ul.innerHTML = '<li class="empty">لا فصول — أضف فصلًا</li>'; return; }
+  ul.innerHTML = list.map(c => `<li data-id="${c.id}" class="${c.id === S.chapterId ? 'active' : ''}">
+      <div class="li-main">
+        <span class="li-title">فصل ${esc(c.number)}${c.title ? ' — ' + esc(c.title) : ''}</span>
+        <span class="li-sub">${c.panels.length} لوحة · ${fmtTime(chapterTotal(c))}</span>
+      </div>
+      <button class="li-x" data-act="del-chapter" title="حذف الفصل">✕</button>
+    </li>`).join('');
+}
+
+function renderMeta() {
+  const box = $('#metaFields');
+  const chip = $('#metaChip');
+  const p = curProject(), c = curChapter();
+  if (!p) {
+    box.innerHTML = `<div class="field span2"><div class="empty">ابدأ بمشروع جديد من العمود الجانبي، أو استخدم «صور تجريبية» لتجربة سريعة.</div></div>`;
+    chip.textContent = 'لا مشروع';
+    return;
+  }
+  chip.textContent = c ? 'فصل ' + (c.number || '—') : 'بدون فصل';
+  box.innerHTML = `
+    <div class="field"><label for="f-projName">اسم العمل</label>
+      <input id="f-projName" data-f="proj.name" value="${esc(p.name)}"></div>
+    <div class="field"><label for="f-projSource">الموقع المصدر</label>
+      <input id="f-projSource" data-f="proj.source" value="${esc(p.source || '')}" placeholder="مثال: موقع مرخّص / ملف تملك حقه"></div>
+    <div class="field"><label for="f-chNumber">رقم الفصل</label>
+      <input id="f-chNumber" data-f="ch.number" value="${esc(c ? c.number : '')}" ${c ? '' : 'disabled'}></div>
+    <div class="field"><label for="f-chTitle">عنوان الفصل</label>
+      <input id="f-chTitle" data-f="ch.title" value="${esc(c ? c.title || '' : '')}" ${c ? '' : 'disabled'}></div>
+    <div class="field"><label for="f-chNarr">طريقة السرد</label>
+      <input id="f-chNarr" data-f="ch.narration" value="${esc(c ? c.narration || '' : '')}" placeholder="راوي مانهوا / فصحى / إنجليزي" ${c ? '' : 'disabled'}></div>
+    <div class="field"><label for="f-chMode">طريقة عرض الصور (الافتراضية)</label>
+      <select id="f-chMode" data-f="ch.defaultMode" ${c ? '' : 'disabled'}>
+        ${Object.keys(MODES).map(k => `<option value="${k}" ${c && c.defaultMode === k ? 'selected' : ''}>${MODES[k]}</option>`).join('')}
+      </select></div>
+    <div class="field"><label for="f-projAspect">مقاس الفيديو</label>
+      <select id="f-projAspect" data-f="proj.aspect">
+        <option value="16:9" ${p.aspect !== '9:16' ? 'selected' : ''}>16:9 — يوتيوب</option>
+        <option value="9:16" ${p.aspect === '9:16' ? 'selected' : ''}>9:16 — شورتس</option>
+      </select></div>
+    <div class="field"><label for="f-chStatus">حالة الفصل</label>
+      <input id="f-chStatus" value="${c ? (c.panels.length ? 'جاهز للمعاينة' : 'بانتظار الصور') : '—'}" disabled></div>
+  `;
+}
+
+/* ---------------- جدول اللوحات ---------------- */
+function renderPanels() {
+  const body = $('#panelBody');
+  const c = curChapter();
+  const sum = $('#panelSummary');
+  if (!c || !c.panels.length) {
+    body.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:18px;color:#a29cb8">لا لوحات — أضف صور الفصل</td></tr>`;
+    sum.textContent = 'لا لوحات بعد';
+    return;
+  }
+  body.innerHTML = c.panels.map((p, i) => {
+    const url = imgUrl(p.imageId);
+    return `<tr data-id="${p.id}" class="${p.id === S.panelId ? 'selected' : ''}">
+      <td>
+        <div class="cell-order">
+          <span class="handle" title="اسحب للترتيب">⋮⋮</span>
+          <span class="idx">${i + 1}</span>
+        </div>
+      </td>
+      <td>
+        <div class="cell-img">
+          ${url ? `<img class="thumb" src="${url}" alt="">` : '<span class="thumb"></span>'}
+          <span class="pname" title="${esc(p.name)}">${esc(p.name || 'لوحة ' + (i + 1))}</span>
+        </div>
+      </td>
+      <td>
+        <select data-f="mode">
+          ${Object.keys(MODES).map(k => `<option value="${k}" ${p.mode === k ? 'selected' : ''}>${MODES[k]}</option>`).join('')}
+        </select>
+      </td>
+      <td><input type="number" data-f="duration" value="${p.duration}" min="0.3" max="30" step="0.5"> ث</td>
+      <td>
+        <div class="acts">
+          <button data-act="up" title="لأعلى">▲</button>
+          <button data-act="down" title="لأسفل">▼</button>
+          <button data-act="del" class="del" title="حذف">✕</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+  sum.textContent = `${c.panels.length} لوحة · المدة الكلية ${fmtTime(chapterTotal(c))}`;
+}
+
+function renderEditor() {
+  const box = $('#panelFields');
+  const chip = $('#editChip');
+  const p = curPanel();
+  if (!p) {
+    box.innerHTML = `<div class="field span2"><div class="empty">اختر لوحة من الجدول للتحكم الدقيق</div></div>`;
+    chip.textContent = 'اختر لوحة';
+    return;
+  }
+  chip.textContent = p.name || 'لوحة';
+  box.innerHTML = `
+    <div class="field"><label>طريقة العرض</label>
+      <select data-p="mode">
+        ${Object.keys(MODES).map(k => `<option value="${k}" ${p.mode === k ? 'selected' : ''}>${MODES[k]}</option>`).join('')}
+      </select></div>
+    <div class="field"><label>مدة الظهور (ثانية)</label>
+      <input type="number" data-p="duration" value="${p.duration}" min="0.3" max="30" step="0.5"></div>
+
+    <div class="field"><label>نقطة بداية التكبير <output>${Number(p.zoomStart).toFixed(2)}×</output></label>
+      <div class="range-row"><input type="range" data-p="zoomStart" min="1" max="3" step="0.05" value="${p.zoomStart}"><output>${Number(p.zoomStart).toFixed(2)}×</output></div></div>
+    <div class="field"><label>نقطة نهاية التكبير</label>
+      <div class="range-row"><input type="range" data-p="zoomEnd" min="1" max="3" step="0.05" value="${p.zoomEnd}"><output>${Number(p.zoomEnd).toFixed(2)}×</output></div></div>
+
+    <div class="field"><label>سرعة الحركة</label>
+      <div class="range-row"><input type="range" data-p="speed" min="0.5" max="2.5" step="0.1" value="${p.speed}"><output>${Number(p.speed).toFixed(1)}×</output></div></div>
+    <div class="field"><label>الانتقال بين الصور</label>
+      <select data-p="transition">
+        ${Object.keys(TRANS).map(k => `<option value="${k}" ${p.transition === k ? 'selected' : ''}>${TRANS[k]}</option>`).join('')}
+      </select></div>
+
+    <div class="field"><label>موضع الصورة — أفقي</label>
+      <div class="range-row"><input type="range" data-p="posX" min="-50" max="50" step="1" value="${p.posX}"><output>${p.posX}%</output></div></div>
+    <div class="field"><label>موضع الصورة — رأسي</label>
+      <div class="range-row"><input type="range" data-p="posY" min="-50" max="50" step="1" value="${p.posY}"><output>${p.posY}%</output></div></div>
+
+    <div class="field span2"><label>نص الترجمة</label>
+      <textarea data-p="subtitle" placeholder="الترجمة التي تظهر مع هذه اللوحة">${esc(p.subtitle || '')}</textarea></div>
+    <div class="field"><label>توقيت ظهور الترجمة (ثانية من بداية اللوحة)</label>
+      <input type="number" data-p="subtitleAt" min="0" max="30" step="0.1" value="${p.subtitleAt}"></div>
+    <div class="field"><label>الجملة الصوتية المرتبطة</label>
+      <input data-p="voice" value="${esc(p.voice || '')}" placeholder="الجملة من السرد المرتبطة بهذه اللوحة"></div>
+  `;
+}
+
+/* ---------------- استيراد الصور ---------------- */
+function defaultPanel(name, imageId) {
+  const c = curChapter();
+  return {
+    id: uid('panel'), imageId, name,
+    mode: (c && c.defaultMode) || 'full',
+    duration: 5, zoomStart: 1, zoomEnd: 1.08, speed: 1,
+    posX: 0, posY: 0, transition: 'fade',
+    subtitle: '', subtitleAt: 0, voice: ''
+  };
+}
+
+async function addFiles(files) {
+  const c = curChapter();
+  if (!c) { openModal('تنبيه', '<p>اختر مشروعًا وفصلًا أولًا.</p>'); return; }
+  const list = Array.from(files || []).filter(f => f && f.type && f.type.startsWith('image/'));
+  if (!list.length) return;
+  for (const f of list) {
+    const imageId = uid('img');
+    await dbPut('images', { id: imageId, name: f.name, type: f.type, blob: f, at: Date.now() });
+    const p = defaultPanel(f.name.replace(/\.[^.]+$/, ''), imageId);
+    c.panels.push(p);
+    if (!S.panelId) S.panelId = p.id;
+  }
+  await saveChapter();
+  await loadImageEls(c);
+  renderAll();
+  selectPanel(c.panels[c.panels.length - 1].id);
+}
+
+/* ---------------- صور تجريبية ---------------- */
+function makeDemoImage(index, total) {
+  const cv = document.createElement('canvas');
+  cv.width = 820; cv.height = 1160;
+  const x = cv.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 820, 1160);
+  g.addColorStop(0, '#1b1030'); g.addColorStop(0.55, '#2a1a4d'); g.addColorStop(1, '#0b0714');
+  x.fillStyle = g; x.fillRect(0, 0, 820, 1160);
+  x.strokeStyle = 'rgba(167,139,250,.35)'; x.lineWidth = 6;
+  for (let i = 0; i < 5; i++) {
+    const y = 140 + i * 200;
+    x.beginPath(); x.moveTo(60, y); x.lineTo(760, y - 40); x.stroke();
+  }
+  x.fillStyle = 'rgba(139,92,246,.55)';
+  x.beginPath(); x.arc(410, 520, 190, 0, Math.PI * 2); x.fill();
+  x.fillStyle = '#0b0714';
+  x.beginPath(); x.arc(410, 470, 120, 0, Math.PI * 2); x.fill();
+  x.fillStyle = '#ece9f5';
+  x.font = 'bold 150px "Segoe UI",Tahoma,sans-serif';
+  x.textAlign = 'center';
+  x.fillText(String(index + 1), 410, 880);
+  x.font = '600 40px "Segoe UI",Tahoma,sans-serif';
+  x.fillStyle = '#a78bfa';
+  x.fillText('لوحة تجريبية ' + (index + 1) + ' / ' + total, 410, 950);
+  return new Promise(r => cv.toBlob(b => r(b), 'image/jpeg', 0.9));
+}
+
+async function addDemoPanels() {
+  let p = curProject(), c = curChapter();
+  if (!p) {
+    p = { id: uid('proj'), name: 'عالم المانهوا', source: 'ملفات تجريبية', aspect: '16:9', createdAt: Date.now(), updatedAt: Date.now() };
+    await dbPut('projects', p);
+    S.projects.unshift(p); S.projectId = p.id; S.chapterId = null;
+  }
+  if (!c) {
+    c = {
+      id: uid('chap'), projectId: S.projectId, number: '1', title: 'الفصل التجريبي',
+      narration: 'راوي مانهوا — فصحى', defaultMode: 'cinematic',
+      panels: [], createdAt: Date.now(), updatedAt: Date.now()
+    };
+    await dbPut('chapters', c);
+    S.chapters.push(c); S.chapterId = c.id;
+  }
+  const modes = ['full', 'focus', 'cinematic', 'two'];
+  for (let i = 0; i < 4; i++) {
+    const blob = await makeDemoImage(i, 4);
+    const imageId = uid('img');
+    await dbPut('images', { id: imageId, name: 'demo-' + (i + 1) + '.jpg', type: 'image/jpeg', blob, at: Date.now() });
+    const panel = defaultPanel('لوحة تجريبية ' + (i + 1), imageId);
+    panel.mode = modes[i];
+    panel.duration = [4, 5, 6, 4.5][i];
+    panel.zoomStart = 1; panel.zoomEnd = [1.06, 1.35, 1.2, 1.1][i];
+    panel.transition = ['fade', 'zoom', 'slide', 'cut'][i];
+    panel.subtitle = 'سطر ترجمة تجريبي ' + (i + 1);
+    panel.subtitleAt = 0.4;
+    c.panels.push(panel);
+  }
+  S.panelId = c.panels[0].id;
+  await saveChapter();
+  await loadImageEls(c);
+  renderAll();
+  selectPanel(S.panelId);
+}
+
+/* ---------------- المعاينة ---------------- */
+function setupCanvas() {
+  const cv = $('#previewCanvas');
+  if (!cv) return;
+  const a = ASPECTS[aspectOf()] || ASPECTS['16:9'];
+  if (cv.width !== a.w || cv.height !== a.h) { cv.width = a.w; cv.height = a.h; }
+  const chip = $('#aspectChip');
+  if (chip) chip.textContent = aspectOf();
+}
+
+function drawPlaceholder(ctx, W, H) {
+  ctx.fillStyle = '#050409'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(167,139,250,.55)';
+  ctx.font = '600 ' + Math.round(W / 34) + 'px "Segoe UI",Tahoma,sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('أضف صور الفصل لتبدأ المعاينة', W / 2, H / 2);
+  ctx.strokeStyle = 'rgba(139,92,246,.25)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(20, 20, W - 40, H - 40);
+}
+
+function drawPanel(ctx, p, W, H, opt) {
+  const o = Object.assign({ alpha: 1, prog: 1, dx: 0, dz: 1, region: null }, opt || {});
+  const img = S.imgEls.get(p.imageId);
+  if (!img || !img.width) return;
+  const R = o.region || { x: 0, y: 0, w: W, h: H };
+  const zs = Number(p.zoomStart) || 1, ze = Number(p.zoomEnd) || 1;
+  const prog = clamp(o.prog, 0, 1);
+  const eased = prog < 0.5 ? 2 * prog * prog : 1 - Math.pow(-2 * prog + 2, 2) / 2;
+  const z = (zs + (ze - zs) * eased) * o.dz;
+  const base = p.mode === 'full'
+    ? Math.min(R.w / img.width, R.h / img.height)
+    : Math.max(R.w / img.width, R.h / img.height);
+  const s = base * z, dw = img.width * s, dh = img.height * s;
+  const cx = R.x + R.w / 2 + (Number(p.posX) || 0) / 100 * R.w + o.dx;
+  const cy = R.y + R.h / 2 + (Number(p.posY) || 0) / 100 * R.h;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(R.x, R.y, R.w, R.h); ctx.clip();
+  ctx.globalAlpha = clamp(o.alpha, 0, 1);
+  ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+  ctx.restore();
+}
+
+function drawCurrent(ctx, p, ch, idx, W, H, prog) {
+  if (p.mode === 'two' && ch.panels[idx + 1]) {
+    drawPanel(ctx, p, W, H, { prog: 0, region: { x: W / 2, y: 0, w: W / 2, h: H } });
+    drawPanel(ctx, ch.panels[idx + 1], W, H, { prog: 0, region: { x: 0, y: 0, w: W / 2, h: H } });
+    ctx.fillStyle = 'rgba(139,92,246,.6)';
+    ctx.fillRect(W / 2 - 2, 0, 4, H);
+  } else {
+    drawPanel(ctx, p, W, H, { prog });
+  }
+}
+
+function wrapText(ctx, text, maxWidth) {
+  const words = String(text).split(/\s+/);
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxWidth && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function drawSubtitle(ctx, p, W, H, local) {
+  if (!p.subtitle) return;
+  if (local < (Number(p.subtitleAt) || 0)) return;
+  const fs = Math.round(W / 32);
+  ctx.font = '600 ' + fs + 'px "Segoe UI",Tahoma,sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const lines = wrapText(ctx, p.subtitle, W * 0.82);
+  const lh = fs * 1.5;
+  const boxH = lines.length * lh + fs * 0.6;
+  const y0 = H - boxH - H * 0.06;
+  ctx.fillStyle = 'rgba(5,4,9,.72)';
+  ctx.fillRect(W * 0.06, y0, W * 0.88, boxH);
+  ctx.strokeStyle = 'rgba(139,92,246,.4)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(W * 0.06, y0, W * 0.88, boxH);
+  ctx.fillStyle = '#f4f1fb';
+  lines.forEach((ln, i) => ctx.fillText(ln, W / 2, y0 + fs * 0.9 + i * lh));
+}
+
+function drawScene(t) {
+  const cv = $('#previewCanvas');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  const ch = curChapter();
+  ctx.fillStyle = '#050409'; ctx.fillRect(0, 0, W, H);
+  if (!ch || !ch.panels.length) { drawPlaceholder(ctx, W, H); return; }
+  const durs = ch.panels.map(p => Math.max(0.3, Number(p.duration) || 5));
+  const total = durs.reduce((a, b) => a + b, 0);
+  t = clamp(t, 0, total - 0.001);
+  let idx = 0, acc = 0;
+  for (let i = 0; i < durs.length; i++) { if (t < acc + durs[i]) { idx = i; break; } acc += durs[i]; idx = i; }
+  let start = 0;
+  for (let i = 0; i < idx; i++) start += durs[i];
+  const dur = durs[idx], local = t - start, prog = clamp(local / dur, 0, 1);
+  const p = ch.panels[idx];
+  const TR = 0.45;
+  if (idx > 0 && local < TR && p.transition !== 'cut') {
+    const prev = ch.panels[idx - 1], e = local / TR;
+    if (p.transition === 'slide') {
+      drawPanel(ctx, prev, W, H, { prog: 1, dx: -e * W * 0.4 });
+      drawPanel(ctx, p, W, H, { prog, dx: (1 - e) * W });
+    } else if (p.transition === 'zoom') {
+      drawPanel(ctx, prev, W, H, { prog: 1, dz: 1 + 0.3 * e, alpha: 1 - e });
+      drawPanel(ctx, p, W, H, { prog, dz: 1.3 - 0.3 * e, alpha: e });
+    } else {
+      drawPanel(ctx, prev, W, H, { prog: 1 });
+      drawPanel(ctx, p, W, H, { prog, alpha: e });
+    }
+  } else {
+    drawCurrent(ctx, p, ch, idx, W, H, prog);
+  }
+  drawSubtitle(ctx, p, W, H, local);
+}
+
+function updateTimeUI() {
+  const ch = curChapter();
+  const total = chapterTotal(ch);
+  const lbl = $('#timeLabel'), sc = $('#scrub');
+  if (lbl) lbl.textContent = fmtTime(S.playT) + ' / ' + fmtTime(total);
+  if (sc) {
+    sc.max = String(Math.max(0.01, total));
+    if (!S.playing) sc.value = String(clamp(S.playT, 0, total));
+  }
+}
+
+function stopPlay() {
+  S.playing = false;
+  if (S.raf) cancelAnimationFrame(S.raf);
+  S.raf = null;
+  const b = $('#playBtn');
+  if (b) b.textContent = '▶ تشغيل';
+}
+
+function play() {
+  const ch = curChapter();
+  if (!ch || !ch.panels.length) return;
+  const total = chapterTotal(ch);
+  if (S.playT >= total - 0.05) S.playT = 0;
+  S.playing = true;
+  $('#playBtn').textContent = '⏸ إيقاف';
+  let last = performance.now();
+  const step = now => {
+    if (!S.playing) return;
+    const dt = (now - last) / 1000;
+    last = now;
+    S.playT += dt;
+    if (S.playT >= total) { S.playT = total; stopPlay(); drawScene(total - 0.001); updateTimeUI(); return; }
+    drawScene(S.playT);
+    updateTimeUI();
+    S.raf = requestAnimationFrame(step);
+  };
+  S.raf = requestAnimationFrame(step);
+}
+
+function togglePlay() { if (S.playing) { stopPlay(); } else { play(); } }
+
+function selectPanel(id) {
+  S.panelId = id;
+  const ch = curChapter();
+  if (ch) {
+    let acc = 0;
+    for (const p of ch.panels) {
+      if (p.id === id) { S.playT = acc + 0.001; break; }
+      acc += Math.max(0.3, Number(p.duration) || 5);
+    }
+  }
+  stopPlay();
+  renderPanels();
+  renderEditor();
+  drawScene(S.playT);
+  updateTimeUI();
+}
+
+/* ---------------- قواعد التعلم ---------------- */
+function topOf(arr) {
+  const m = new Map();
+  arr.forEach(v => m.set(v, (m.get(v) || 0) + 1));
+  let best = null, n = -1;
+  m.forEach((c, k) => { if (c > n) { n = c; best = k; } });
+  return { value: best, count: n, total: arr.length };
+}
+
+async function proposeRules() {
+  const c = curChapter(), pr = curProject();
+  if (!c || !c.panels.length || !pr) {
+    openModal('قواعد التعلم', '<p>أضف لوحات للفصل أولًا حتى تقترح الأداة قواعد من تعديلاتك.</p>');
+    return;
+  }
+  const d = topOf(c.panels.map(p => Number(p.duration) || 5));
+  const t = topOf(c.panels.map(p => p.transition));
+  const mo = topOf(c.panels.map(p => p.mode));
+  const cands = [
+    { text: 'مدة اللوحة الافتراضية في هذا العمل: ' + d.value + ' ثانية', kind: 'duration' },
+    { text: 'الانتقال المفضل: ' + (TRANS[t.value] || t.value), kind: 'transition' },
+    { text: 'طريقة العرض الغالبة: ' + (MODES[mo.value] || mo.value), kind: 'mode' }
+  ];
+  let added = 0;
+  for (const cand of cands) {
+    const exists = S.rules.find(r => r.projectId === pr.id && r.text === cand.text);
+    if (exists) continue;
+    const rule = {
+      id: uid('rule'), projectId: pr.id, chapterId: c.id,
+      text: cand.text, kind: cand.kind, status: 'pending',
+      evidence: 'من ' + c.panels.length + ' لوحة في فصل ' + (c.number || '—'),
+      createdAt: Date.now()
+    };
+    await saveRule(rule);
+    S.rules.unshift(rule);
+    added++;
+  }
+  renderRules();
+  openModal('قواعد التعلم', added
+    ? '<p>اقترحت الأداة ' + added + ' قاعدة من تعديلاتك. اعتمدها أو تجاهلها من قائمة «قواعد التعلم».</p>'
+    : '<p>كل القواعد المقترحة موجودة بالفعل في القائمة.</p>');
+}
+
+function renderRules() {
+  const ul = $('#ruleList'), cnt = $('#ruleCount');
+  const pr = curProject();
+  const list = pr ? S.rules.filter(r => r.projectId === pr.id) : [];
+  if (cnt) cnt.textContent = String(list.length);
+  if (!list.length) { ul.innerHTML = '<li class="empty">لا قواعد بعد</li>'; return; }
+  ul.innerHTML = list.map(r => {
+    const cls = r.status === 'approved' ? 'chip-ok' : (r.status === 'rejected' ? 'chip-soft' : 'chip-later');
+    const label = r.status === 'approved' ? 'معتمدة' : (r.status === 'rejected' ? 'متجاهلة' : 'مقترحة');
+    return `<li data-id="${r.id}">
+      <span class="rule-text">${esc(r.text)}</span>
+      <div class="rule-meta">
+        <span class="chip ${cls}">${label}</span>
+        <span class="li-sub">${esc(r.evidence || '')}</span>
+      </div>
+      ${r.status === 'pending' ? `<div class="rule-actions">
+        <button class="btn btn-sm" data-rule-act="approve">اعتماد</button>
+        <button class="btn btn-ghost btn-sm" data-rule-act="reject">تجاهل</button>
+      </div>` : ''}
+    </li>`;
+  }).join('');
+}
+
+/* ---------------- وحدات النظام ---------------- */
+const MODULES = [
+  ['Source Hub', 'البحث عن المصادر', 'لاحقًا'],
+  ['Import Engine', 'استيراد الفصول واللوحات', 'تم'],
+  ['Work Intelligence', 'فهم الأعمال والشخصيات', 'لاحقًا'],
+  ['Story Engine', 'السيناريو والسرد', 'لاحقًا'],
+  ['Panel Director', 'التحكم في عرض الصور', 'تم'],
+  ['Voice Engine', 'الصوت والترجمة والمزامنة', 'لاحقًا'],
+  ['Learning Engine', 'التعلم من التعديلات', 'جزئيًا'],
+  ['Production Engine', 'تجهيز الفيديو والتصدير', 'لاحقًا']
+];
+function renderModules() {
+  const ul = $('#moduleList');
+  ul.innerHTML = MODULES.map(([en, ar, st]) => {
+    const cls = st === 'تم' ? 'chip-ok' : (st === 'جزئيًا' ? 'chip-later' : 'chip-soft');
+    return `<li><span><b>${en}</b> — ${ar}</span><span class="chip ${cls}">${st}</span></li>`;
+  }).join('');
+}
+
+/* ---------------- التصدير ---------------- */
+function chapterJSON() {
+  const p = curProject(), c = curChapter();
+  if (!p || !c) return null;
+  let acc = 0;
+  const panels = c.panels.map((x, i) => {
+    const start = acc; acc += Math.max(0.3, Number(x.duration) || 5);
+    return {
+      order: i + 1, image: x.name, duration: Number(x.duration) || 5,
+      start: Number(start.toFixed(2)), mode: x.mode, modeLabel: MODES[x.mode],
+      zoom: { start: Number(x.zoomStart), end: Number(x.zoomEnd) },
+      speed: Number(x.speed), position: { x: Number(x.posX), y: Number(x.posY) },
+      transition: x.transition, subtitle: x.subtitle || '',
+      subtitleAt: Number(x.subtitleAt) || 0, voiceLine: x.voice || ''
+    };
+  });
+  return {
+    app: 'KIRA Manhwa Studio', stage: 'phase-1+3', exportedAt: new Date().toISOString(),
+    project: { name: p.name, source: p.source || '', aspect: p.aspect || '16:9' },
+    chapter: { number: c.number, title: c.title || '', narration: c.narration || '', defaultMode: c.defaultMode },
+    panels, totalDuration: Number(acc.toFixed(2)),
+    styleRules: S.rules.filter(r => r.projectId === p.id && r.status === 'approved').map(r => r.text)
+  };
+}
+function projectJSON() {
+  const p = curProject();
+  if (!p) return null;
+  const chapters = S.chapters.filter(c => c.projectId === p.id)
+    .sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0))
+    .map(c => ({
+      number: c.number, title: c.title || '', narration: c.narration || '',
+      panels: c.panels.map((x, i) => ({
+        order: i + 1, image: x.name, duration: Number(x.duration) || 5, mode: x.mode,
+        zoom: { start: Number(x.zoomStart), end: Number(x.zoomEnd) },
+        position: { x: Number(x.posX), y: Number(x.posY) },
+        transition: x.transition, subtitle: x.subtitle || '', voiceLine: x.voice || ''
+      })),
+      totalDuration: Number(chapterTotal(c).toFixed(2))
+    }));
+  return {
+    app: 'KIRA Manhwa Studio', stage: 'phase-1+3', exportedAt: new Date().toISOString(),
+    project: { name: p.name, source: p.source || '', aspect: p.aspect || '16:9' },
+    chapters,
+    styleRules: S.rules.filter(r => r.projectId === p.id && r.status === 'approved').map(r => r.text)
+  };
+}
+function showJSON(title, obj, filename) {
+  if (!obj) { openModal(title, '<p>اختر مشروعًا وفصلًا أولًا.</p>'); return; }
+  const text = JSON.stringify(obj, null, 2);
+  openModal(title,
+    `<p class="hint">هذا هو ملف الـTimeline الذي سيُستخدم لاحقًا في مرحلة الإنتاج.</p>
+     <pre id="jsonOut">${esc(text)}</pre>`,
+    `<button class="btn btn-primary btn-sm" id="dlJSON">تنزيل الملف</button>
+     <button class="btn btn-ghost btn-sm" id="copyJSON">نسخ</button>`);
+  $('#dlJSON').onclick = () => {
+    const blob = new Blob([text], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  $('#copyJSON').onclick = async () => {
+    try { await navigator.clipboard.writeText(text); $('#copyJSON').textContent = 'تم النسخ ✓'; }
+    catch (e) { $('#copyJSON').textContent = 'تعذّر النسخ'; }
+  };
+}
+
+/* ---------------- النوافذ ---------------- */
+function openModal(title, bodyHTML, footHTML) {
+  $('#modalTitle').textContent = title;
+  $('#modalBody').innerHTML = bodyHTML;
+  $('#modalFoot').innerHTML = footHTML || '';
+  $('#modal').hidden = false;
+}
+function closeModal() { $('#modal').hidden = true; }
+
+function newProjectDialog() {
+  openModal('مشروع جديد',
+    `<div class="field"><label for="np-name">اسم العمل</label><input id="np-name" placeholder="مثال: العمل الجديد"></div>
+     <div class="field"><label for="np-src">الموقع المصدر</label><input id="np-src" placeholder="موقع مرخّص أو ملف تملك حقه"></div>
+     <div class="field"><label for="np-asp">مقاس الفيديو</label>
+       <select id="np-asp"><option value="16:9">16:9 — يوتيوب</option><option value="9:16">9:16 — شورتس</option></select></div>`,
+    `<button class="btn btn-primary btn-sm" id="np-ok">إنشاء</button>
+     <button class="btn btn-ghost btn-sm" id="np-cancel">إلغاء</button>`);
+  $('#np-cancel').onclick = closeModal;
+  $('#np-ok').onclick = async () => {
+    const name = $('#np-name').value.trim() || 'مشروع بدون اسم';
+    const p = {
+      id: uid('proj'), name, source: $('#np-src').value.trim(),
+      aspect: $('#np-asp').value, createdAt: Date.now(), updatedAt: Date.now()
+    };
+    await dbPut('projects', p);
+    S.projects.unshift(p);
+    S.projectId = p.id; S.chapterId = null; S.panelId = null;
+    await loadAll();
+    closeModal();
+    renderAll();
+  };
+}
+
+function newChapterDialog() {
+  const p = curProject();
+  if (!p) { openModal('فصل جديد', '<p>أنشئ مشروعًا أولًا.</p>'); return; }
+  const next = String((S.chapters.filter(c => c.projectId === p.id).length || 0) + 1);
+  openModal('فصل جديد',
+    `<div class="field"><label for="nc-num">رقم الفصل</label><input id="nc-num" value="${next}"></div>
+     <div class="field"><label for="nc-title">عنوان الفصل</label><input id="nc-title" placeholder="اختياري"></div>
+     <div class="field"><label for="nc-narr">طريقة السرد</label><input id="nc-narr" placeholder="راوي مانهوا — فصحى"></div>
+     <div class="field"><label for="nc-mode">طريقة عرض الصور الافتراضية</label>
+       <select id="nc-mode">${Object.keys(MODES).map(k => `<option value="${k}">${MODES[k]}</option>`).join('')}</select></div>`,
+    `<button class="btn btn-primary btn-sm" id="nc-ok">إنشاء</button>
+     <button class="btn btn-ghost btn-sm" id="nc-cancel">إلغاء</button>`);
+  $('#nc-cancel').onclick = closeModal;
+  $('#nc-ok').onclick = async () => {
+    const c = {
+      id: uid('chap'), projectId: p.id,
+      number: $('#nc-num').value.trim() || next,
+      title: $('#nc-title').value.trim(),
+      narration: $('#nc-narr').value.trim(),
+      defaultMode: $('#nc-mode').value,
+      panels: [], createdAt: Date.now(), updatedAt: Date.now()
+    };
+    await dbPut('chapters', c);
+    S.chapters.push(c);
+    S.chapterId = c.id; S.panelId = null;
+    closeModal();
+    renderAll();
+  };
+}
+
+function confirmDialog(title, text, onYes) {
+  openModal(title, '<p>' + esc(text) + '</p>',
+    `<button class="btn btn-danger btn-sm" id="cf-yes">حذف</button>
+     <button class="btn btn-ghost btn-sm" id="cf-no">إلغاء</button>`);
+  $('#cf-no').onclick = closeModal;
+  $('#cf-yes').onclick = async () => { closeModal(); await onYes(); };
+}
+
+/* ---------------- الرسم الكامل ---------------- */
+function renderAll() {
+  setupCanvas();
+  renderProjects();
+  renderChapters();
+  renderMeta();
+  renderPanels();
+  renderEditor();
+  renderRules();
+  renderModules();
+  drawScene(S.playT);
+  updateTimeUI();
+}
+
+async function selectProject(id) {
+  S.projectId = id;
+  const chs = S.chapters.filter(c => c.projectId === id)
+    .sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0));
+  S.chapterId = chs[0] ? chs[0].id : null;
+  const ch = curChapter();
+  S.panelId = ch && ch.panels[0] ? ch.panels[0].id : null;
+  stopPlay(); S.playT = 0;
+  await loadImageEls(ch);
+  renderAll();
+}
+
+async function selectChapter(id) {
+  S.chapterId = id;
+  const ch = curChapter();
+  S.panelId = ch && ch.panels[0] ? ch.panels[0].id : null;
+  stopPlay(); S.playT = 0;
+  await loadImageEls(ch);
+  renderAll();
+}
+
+async function deleteProject(id) {
+  const chs = S.chapters.filter(c => c.projectId === id);
+  for (const c of chs) {
+    for (const p of c.panels) if (p.imageId) await dbDel('images', p.imageId);
+    await dbDel('chapters', c.id);
+  }
+  for (const r of S.rules.filter(r => r.projectId === id)) await dbDel('rules', r.id);
+  await dbDel('projects', id);
+  S.projects = S.projects.filter(p => p.id !== id);
+  S.chapters = S.chapters.filter(c => c.projectId !== id);
+  S.rules = S.rules.filter(r => r.projectId !== id);
+  if (S.projectId === id) { S.projectId = S.projects[0] ? S.projects[0].id : null; S.chapterId = null; S.panelId = null; }
+  await loadAll();
+  await loadImageEls(curChapter());
+  renderAll();
+}
+
+async function deleteChapter(id) {
+  const c = S.chapters.find(x => x.id === id);
+  if (!c) return;
+  for (const p of c.panels) if (p.imageId) await dbDel('images', p.imageId);
+  await dbDel('chapters', id);
+  S.chapters = S.chapters.filter(x => x.id !== id);
+  if (S.chapterId === id) {
+    const rest = S.chapters.filter(x => x.projectId === S.projectId)
+      .sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0));
+    S.chapterId = rest[0] ? rest[0].id : null;
+    const ch = curChapter();
+    S.panelId = ch && ch.panels[0] ? ch.panels[0].id : null;
+  }
+  await loadAll();
+  await loadImageEls(curChapter());
+  renderAll();
+}
+
+async function deletePanel(id) {
+  const c = curChapter();
+  if (!c) return;
+  const i = c.panels.findIndex(p => p.id === id);
+  if (i < 0) return;
+  const [gone] = c.panels.splice(i, 1);
+  if (gone.imageId) await dbDel('images', gone.imageId);
+  S.imgEls.delete(gone.imageId);
+  if (S.panelId === id) S.panelId = c.panels[Math.min(i, c.panels.length - 1)] ? c.panels[Math.min(i, c.panels.length - 1)].id : null;
+  await saveChapter();
+  renderPanels(); renderEditor(); drawScene(S.playT); updateTimeUI();
+}
+
+function movePanel(id, dir) {
+  const c = curChapter();
+  if (!c) return;
+  const i = c.panels.findIndex(p => p.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= c.panels.length) return;
+  const [m] = c.panels.splice(i, 1);
+  c.panels.splice(j, 0, m);
+  saveChapter();
+  renderPanels();
+  selectPanel(id);
+}
+
+/* ---------------- ربط الأحداث ---------------- */
+function setOut(input) {
+  const out = input.parentElement && input.parentElement.querySelector('output');
+  if (!out) return;
+  const v = Number(input.value);
+  if (input.dataset.p === 'posX' || input.dataset.p === 'posY') out.textContent = v + '%';
+  else if (input.dataset.p === 'speed') out.textContent = v.toFixed(1) + '×';
+  else out.textContent = v.toFixed(2) + '×';
+}
+
+function wireEvents() {
+  $('#newProjectBtn').onclick = newProjectDialog;
+  $('#newChapterBtn').onclick = newChapterDialog;
+  $('#modalClose').onclick = closeModal;
+  $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+
+  $('#projectList').addEventListener('click', async e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li) return;
+    const id = li.dataset.id;
+    if (e.target.closest('[data-act="del-project"]')) {
+      const p = S.projects.find(x => x.id === id);
+      confirmDialog('حذف المشروع', 'سيُحذف «' + (p ? p.name : '') + '» وكل فصوله وصوره من هذا الجهاز.', () => deleteProject(id));
+      return;
+    }
+    await selectProject(id);
+  });
+
+  $('#chapterList').addEventListener('click', async e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li) return;
+    const id = li.dataset.id;
+    if (e.target.closest('[data-act="del-chapter"]')) {
+      const c = S.chapters.find(x => x.id === id);
+      confirmDialog('حذف الفصل', 'سيُحذف فصل ' + (c ? c.number : '') + ' وكل لوحاته.', () => deleteChapter(id));
+      return;
+    }
+    await selectChapter(id);
+  });
+
+  $('#metaFields').addEventListener('change', async e => {
+    const el = e.target.closest('[data-f]');
+    if (!el) return;
+    const f = el.dataset.f, v = el.value;
+    const p = curProject(), c = curChapter();
+    if (f === 'proj.name' && p) { p.name = v; await saveProject(); renderProjects(); }
+    else if (f === 'proj.source' && p) { p.source = v; await saveProject(); renderProjects(); }
+    else if (f === 'proj.aspect' && p) { p.aspect = v; await saveProject(); setupCanvas(); drawScene(S.playT); }
+    else if (f === 'ch.number' && c) { c.number = v; await saveChapter(); renderChapters(); renderMeta(); }
+    else if (f === 'ch.title' && c) { c.title = v; await saveChapter(); renderChapters(); }
+    else if (f === 'ch.narration' && c) { c.narration = v; await saveChapter(); }
+    else if (f === 'ch.defaultMode' && c) { c.defaultMode = v; await saveChapter(); }
+  });
+
+  const body = $('#panelBody');
+  body.addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const id = tr.dataset.id;
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      const a = act.dataset.act;
+      if (a === 'del') deletePanel(id);
+      else if (a === 'up') movePanel(id, -1);
+      else if (a === 'down') movePanel(id, 1);
+      return;
+    }
+    if (e.target.closest('select,input,button')) return;
+    selectPanel(id);
+  });
+
+  body.addEventListener('input', e => {
+    const el = e.target.closest('[data-f]');
+    if (!el) return;
+    const tr = el.closest('tr[data-id]');
+    const c = curChapter();
+    if (!tr || !c) return;
+    const p = c.panels.find(x => x.id === tr.dataset.id);
+    if (!p) return;
+    if (el.dataset.f === 'duration') p.duration = clamp(Number(el.value) || 5, 0.3, 30);
+    if (el.dataset.f === 'mode') p.mode = el.value;
+    saveChapter();
+    const sum = $('#panelSummary');
+    if (sum) sum.textContent = c.panels.length + ' لوحة · المدة الكلية ' + fmtTime(chapterTotal(c));
+    if (p.id === S.panelId) renderEditor();
+    drawScene(S.playT);
+    updateTimeUI();
+  });
+
+  body.addEventListener('change', e => {
+    const el = e.target.closest('[data-f="mode"]');
+    if (el) { const ev = new Event('input', { bubbles: true }); el.dispatchEvent(ev); }
+  });
+
+  $('#panelFields').addEventListener('input', async e => {
+    const el = e.target.closest('[data-p]');
+    if (!el) return;
+    const p = curPanel();
+    if (!p) return;
+    const k = el.dataset.p;
+    if (el.type === 'range' || el.type === 'number') {
+      p[k] = Number(el.value);
+      setOut(el);
+    } else p[k] = el.value;
+    if (k === 'duration' || k === 'mode') { renderPanels(); }
+    await saveChapter();
+    drawScene(S.playT);
+    updateTimeUI();
+  });
+
+  $('#addImagesBtn').onclick = () => {
+    if (!curChapter()) { openModal('تنبيه', '<p>أنشئ فصلًا أولًا ثم أضف الصور.</p>'); return; }
+    $('#fileInput').click();
+  };
+  $('#fileInput').addEventListener('change', async e => {
+    await addFiles(e.target.files);
+    e.target.value = '';
+  });
+  $('#demoBtn').onclick = addDemoPanels;
+
+  const dz = $('#panelCard');
+  ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => {
+    e.preventDefault(); dz.classList.add('drag-over');
+  }));
+  ['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => {
+    e.preventDefault(); dz.classList.remove('drag-over');
+  }));
+  dz.addEventListener('drop', async e => {
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) await addFiles(e.dataTransfer.files);
+  });
+
+  $('#playBtn').onclick = togglePlay;
+  $('#restartBtn').onclick = () => { stopPlay(); S.playT = 0; drawScene(0); updateTimeUI(); };
+  $('#scrub').addEventListener('input', e => {
+    stopPlay();
+    S.playT = Number(e.target.value);
+    drawScene(S.playT);
+    updateTimeUI();
+  });
+
+  $('#proposeRuleBtn').onclick = proposeRules;
+  $('#ruleList').addEventListener('click', async e => {
+    const btn = e.target.closest('[data-rule-act]');
+    if (!btn) return;
+    const li = btn.closest('li[data-id]');
+    if (!li) return;
+    const r = S.rules.find(x => x.id === li.dataset.id);
+    if (!r) return;
+    r.status = btn.dataset.ruleAct === 'approve' ? 'approved' : 'rejected';
+    await saveRule(r);
+    renderRules();
+  });
+
+  $('#exportChapterBtn').onclick = () => {
+    const c = curChapter();
+    showJSON('تصدير Timeline JSON', chapterJSON(), 'kira-timeline-' + ((c && c.number) || '1') + '.json');
+  };
+  $('#exportProjectBtn').onclick = () => showJSON('تصدير المشروع كامل', projectJSON(), 'kira-project.json');
+
+  // سحب لإعادة الترتيب
+  body.addEventListener('pointerdown', e => {
+    const h = e.target.closest('.handle');
+    if (!h) return;
+    const tr = h.closest('tr[data-id]');
+    if (!tr) return;
+    S.drag = { id: tr.dataset.id };
+    tr.classList.add('dragging');
+    e.preventDefault();
+  });
+  document.addEventListener('pointermove', e => {
+    if (!S.drag) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const tr = el && el.closest ? el.closest('#panelBody tr[data-id]') : null;
+    if (!tr) return;
+    const c = curChapter();
+    if (!c) return;
+    const from = c.panels.findIndex(p => p.id === S.drag.id);
+    const to = c.panels.findIndex(p => p.id === tr.dataset.id);
+    if (from < 0 || to < 0 || from === to) return;
+    const [m] = c.panels.splice(from, 1);
+    c.panels.splice(to, 0, m);
+    renderPanels();
+    const nt = document.querySelector('#panelBody tr[data-id="' + S.drag.id + '"]');
+    if (nt) nt.classList.add('dragging');
+    saveChapter();
+  });
+  document.addEventListener('pointerup', () => {
+    if (!S.drag) return;
+    S.drag = null;
+    renderPanels();
+    saveChapter();
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('#modal').hidden) closeModal();
+    if (e.code === 'Space' && e.target === document.body) { e.preventDefault(); togglePlay(); }
+  });
+}
+
+/* ---------------- الإقلاع ---------------- */
+async function init() {
+  try { await openDB(); }
+  catch (err) {
+    const el = $('#saveState');
+    if (el) { el.textContent = 'تعذّر فتح التخزين المحلي'; el.className = 'chip chip-later'; }
+    return;
+  }
+  await loadAll();
+  await loadImageEls(curChapter());
+  renderAll();
+  wireEvents();
+  flashSaved('محفوظ تلقائيًا · IndexedDB');
+}
+
+init();

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#08070c">
+<title>KIRA Manhwa Studio</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">K</span>
+    <div class="brand-text">
+      <strong>KIRA Manhwa Studio</strong>
+      <small>استوديو إنتاج المانهوا</small>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <span class="chip chip-phase">المرحلة ١ + ٣</span>
+    <span class="chip" id="saveState">جاهز</span>
+  </div>
+</header>
+
+<nav class="flowbar" id="flowbar" aria-label="مسار العمل">
+  <div class="flow-step" data-state="later"><span class="num">١</span><span>محرك البحث</span><small>لاحقًا</small></div>
+  <div class="flow-step" data-state="done"><span class="num">٢</span><span>اختيار العمل والفصل</span><small>تم</small></div>
+  <div class="flow-step" data-state="done"><span class="num">٣</span><span>استيراد الصور</span><small>تم</small></div>
+  <div class="flow-step" data-state="active"><span class="num">٤</span><span>KIRA Timeline</span><small>الآن</small></div>
+  <div class="flow-step" data-state="later"><span class="num">٥</span><span>إنتاج الفيديو</span><small>لاحقًا</small></div>
+</nav>
+
+<main class="layout">
+
+  <aside class="col col-right">
+    <section class="card">
+      <div class="card-head">
+        <h2>المشاريع</h2>
+        <button class="btn btn-ghost btn-sm" id="newProjectBtn">＋ مشروع</button>
+      </div>
+      <ul class="list" id="projectList"></ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>الفصول</h2>
+        <button class="btn btn-ghost btn-sm" id="newChapterBtn">＋ فصل</button>
+      </div>
+      <div class="hint" id="chapterHint"></div>
+      <ul class="list" id="chapterList"></ul>
+    </section>
+  </aside>
+
+  <section class="col col-center">
+
+    <section class="card" id="previewCard">
+      <div class="card-head"><h2>معاينة متحركة</h2><span class="chip chip-soft" id="aspectChip">16:9</span></div>
+      <div class="canvas-wrap"><canvas id="previewCanvas" width="1280" height="720"></canvas></div>
+      <div class="preview-controls">
+        <button class="btn btn-primary btn-sm" id="playBtn">▶ تشغيل</button>
+        <button class="btn btn-ghost btn-sm" id="restartBtn">من البداية</button>
+        <span class="time" id="timeLabel">00:00 / 00:00</span>
+      </div>
+      <input type="range" id="scrub" min="0" max="1" step="0.01" value="0" aria-label="شريط التقدم">
+    </section>
+
+    <section class="card" id="metaCard">
+      <div class="card-head"><h2>بيانات العمل والفصل</h2><span class="chip chip-soft" id="metaChip">—</span></div>
+      <div class="grid-fields" id="metaFields"></div>
+    </section>
+
+    <section class="card dropzone" id="panelCard">
+      <div class="card-head">
+        <h2>لوحة التحكم في اللوحات — Panel Director</h2>
+        <div class="head-actions">
+          <button class="btn btn-sm" id="addImagesBtn">＋ إضافة صور</button>
+          <button class="btn btn-ghost btn-sm" id="demoBtn">صور تجريبية</button>
+        </div>
+      </div>
+      <p class="hint" id="dropHint">اسحب صور الفصل هنا أو استخدم «إضافة صور». اسحب مقبض الصف (⋮⋮) لتغيير الترتيب.</p>
+      <div class="table-wrap">
+        <table class="panel-table">
+          <thead>
+            <tr>
+              <th class="th-order">الترتيب</th>
+              <th>الصورة</th>
+              <th>طريقة العرض</th>
+              <th>المدة</th>
+              <th class="th-actions">إجراءات</th>
+            </tr>
+          </thead>
+          <tbody id="panelBody"></tbody>
+        </table>
+      </div>
+      <div class="table-foot">
+        <span id="panelSummary">لا لوحات بعد</span>
+      </div>
+    </section>
+
+    <section class="card" id="editCard">
+      <div class="card-head"><h2>تحكم دقيق في اللوحة المحددة</h2><span class="chip chip-soft" id="editChip">اختر لوحة</span></div>
+      <div class="grid-fields" id="panelFields"></div>
+    </section>
+
+  </section>
+
+  <aside class="col col-left">
+
+
+    <section class="card">
+      <div class="card-head"><h2>قواعد التعلم</h2><span class="chip chip-soft" id="ruleCount">0</span></div>
+      <p class="hint">التعديلات تتحول إلى قواعد تقترحها الأداة، وأنت تعتمدها أو تتجاهلها.</p>
+      <button class="btn btn-ghost btn-sm" id="proposeRuleBtn">اقترح قاعدة من التعديلات</button>
+      <ul class="list list-rules" id="ruleList"></ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>وحدات النظام</h2></div>
+      <ul class="modules" id="moduleList"></ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>تصدير</h2></div>
+      <div class="export-actions">
+        <button class="btn btn-primary btn-sm" id="exportChapterBtn">تصدير Timeline JSON</button>
+        <button class="btn btn-ghost btn-sm" id="exportProjectBtn">تصدير المشروع كامل</button>
+      </div>
+      <p class="hint">الحفظ تلقائي في IndexedDB على هذا الجهاز.</p>
+    </section>
+
+  </aside>
+</main>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head"><h3 id="modalTitle">—</h3><button class="btn btn-ghost btn-sm" id="modalClose">✕</button></div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<input type="file" id="fileInput" accept="image/*" multiple hidden>
+
+<script src="app.js"></script>
+</body>
+</html>
