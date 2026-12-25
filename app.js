@@ -351,6 +351,8 @@ async function importPdf(file) {
     c.panels.push(defaultPanel('صفحة ' + i, imageId));
   }
   await saveChapter();
+  await autoApplyStyle(c);
+  await saveChapter();
   await loadImageEls(c);
   renderAll();
   setDropHint('تم استيراد ' + total + ' صفحة من «' + file.name + '»');
@@ -372,6 +374,7 @@ async function addFiles(files) {
     c.panels.push(p);
     if (!S.panelId) S.panelId = p.id;
   }
+  await autoApplyStyle(c);
   await saveChapter();
   await loadImageEls(c);
   renderAll();
@@ -857,6 +860,7 @@ function renderAll() {
   renderPanels();
   renderEditor();
   renderRules();
+  renderLearn();
   renderModules();
   drawScene(S.playT);
   updateTimeUI();
@@ -939,6 +943,7 @@ function movePanel(id, dir) {
   if (i < 0 || j < 0 || j >= c.panels.length) return;
   const [m] = c.panels.splice(i, 1);
   c.panels.splice(j, 0, m);
+  learn('order', 1);
   saveChapter();
   renderPanels();
   selectPanel(id);
@@ -1023,8 +1028,8 @@ function wireEvents() {
     if (!tr || !c) return;
     const p = c.panels.find(x => x.id === tr.dataset.id);
     if (!p) return;
-    if (el.dataset.f === 'duration') p.duration = clamp(Number(el.value) || 5, 0.3, 30);
-    if (el.dataset.f === 'mode') p.mode = el.value;
+    if (el.dataset.f === 'duration') { p.duration = clamp(Number(el.value) || 5, 0.3, 30); learn('duration', p.duration); }
+    if (el.dataset.f === 'mode') { p.mode = el.value; learn('mode', p.mode); }
     saveChapter();
     const sum = $('#panelSummary');
     if (sum) sum.textContent = c.panels.length + ' لوحة · المدة الكلية ' + fmtTime(chapterTotal(c));
@@ -1049,6 +1054,7 @@ function wireEvents() {
       setOut(el);
     } else p[k] = el.value;
     if (k === 'duration' || k === 'mode') { renderPanels(); }
+    if (['duration', 'mode', 'transition', 'zoomStart', 'zoomEnd'].indexOf(k) > -1) learn(k, p[k]);
     await saveChapter();
     drawScene(S.playT);
     updateTimeUI();
@@ -1085,6 +1091,8 @@ function wireEvents() {
   });
 
   $('#proposeRuleBtn').onclick = proposeRules;
+  const lc = $('#learnChapterBtn');
+  if (lc) lc.onclick = learnFromChapter;
   $('#ruleList').addEventListener('click', async e => {
     const btn = e.target.closest('[data-rule-act]');
     if (!btn) return;
@@ -1102,6 +1110,8 @@ function wireEvents() {
     showJSON('تصدير Timeline JSON', chapterJSON(), 'kira-timeline-' + ((c && c.number) || '1') + '.json');
   };
   $('#exportProjectBtn').onclick = () => showJSON('تصدير المشروع كامل', projectJSON(), 'kira-project.json');
+  const kd = $('#exportKdenliveBtn');
+  if (kd) kd.onclick = () => buildKdenlive().catch(e => openModal('تصدير Kdenlive', '<p>تعذّر التصدير: ' + esc(e.message) + '</p>'));
 
   // سحب لإعادة الترتيب
   body.addEventListener('pointerdown', e => {
@@ -1125,6 +1135,7 @@ function wireEvents() {
     if (from < 0 || to < 0 || from === to) return;
     const [m] = c.panels.splice(from, 1);
     c.panels.splice(to, 0, m);
+    learn('order', 1);
     renderPanels();
     const nt = document.querySelector('#panelBody tr[data-id="' + S.drag.id + '"]');
     if (nt) nt.classList.add('dragging');
@@ -1159,3 +1170,292 @@ async function init() {
 }
 
 init();
+
+/* =========================================================
+   تصدير مشروع Kdenlive (MLT XML + الصور) داخل ZIP
+   ========================================================= */
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function zipStore(files) {
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
+  const dosDate = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+  for (const f of files) {
+    const nameBytes = enc.encode(f.name);
+    const data = f.data;
+    const crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 0x0800, true);
+    lh.setUint16(8, 0, true);
+    lh.setUint16(10, dosTime, true);
+    lh.setUint16(12, dosDate, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, data.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, nameBytes.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), nameBytes, data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, 0, true);
+    ch.setUint16(12, dosTime, true);
+    ch.setUint16(14, dosDate, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, data.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, nameBytes.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), nameBytes);
+    offset += 30 + nameBytes.length + data.length;
+  }
+  let cdSize = 0;
+  for (const c of central) cdSize += c.length;
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+}
+
+function xmlEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+}
+
+async function buildKdenlive() {
+  const pr = curProject(), ch = curChapter();
+  if (!pr || !ch || !ch.panels.length) { openModal('تصدير Kdenlive', '<p>افتح فصلًا فيه لوحات الأول.</p>'); return; }
+  const FPS = 25;
+  const portrait = (pr.aspect === '9:16');
+  const W = portrait ? 1080 : 1920, H = portrait ? 1920 : 1080;
+  const files = [];
+  const producers = [], entries = [];
+  let frame = 0;
+  for (let i = 0; i < ch.panels.length; i++) {
+    const p = ch.panels[i];
+    const rec = p.imageId ? await dbReq('images', 'readonly', st => st.get(p.imageId)) : null;
+    const durFrames = Math.max(1, Math.round((Number(p.duration) || 5) * FPS));
+    const out = durFrames - 1;
+    const ext = (rec && rec.type && rec.type.indexOf('png') > -1) ? 'png' : 'jpg';
+    const fname = 'images/panel-' + String(i + 1).padStart(3, '0') + '.' + ext;
+    if (rec && rec.blob) files.push({ name: fname, data: new Uint8Array(await rec.blob.arrayBuffer()) });
+    const imgW = (S.imgEls.get(p.imageId) || {}).width || W;
+    const imgH = (S.imgEls.get(p.imageId) || {}).height || H;
+    const rect = (prog) => {
+      const zs = Number(p.zoomStart) || 1, ze = Number(p.zoomEnd) || 1;
+      const z = zs + (ze - zs) * prog;
+      const base = p.mode === 'full' ? Math.min(W / imgW, H / imgH) : Math.max(W / imgW, H / imgH);
+      const w = Math.round(imgW * base * z), h = Math.round(imgH * base * z);
+      const x = Math.round((W - w) / 2 + (Number(p.posX) || 0) / 100 * W);
+      const y = Math.round((H - h) / 2 + (Number(p.posY) || 0) / 100 * H);
+      return x + ' ' + y + ' ' + w + ' ' + h + ' 1';
+    };
+    const pid = 'producer' + i;
+    const fid = 'filter' + i;
+    producers.push(
+      '  <producer id="' + pid + '" in="0" out="' + out + '">\n' +
+      '    <property name="resource">' + xmlEsc(fname) + '</property>\n' +
+      '    <property name="mlt_service">qimage</property>\n' +
+      '    <property name="ttl">1</property>\n' +
+      '    <property name="kdenlive:duration">' + durFrames + '</property>\n' +
+      '    <property name="kdenlive:folderid">-1</property>\n' +
+      '    <filter id="' + fid + '" in="0" out="' + out + '">\n' +
+      '      <property name="mlt_service">affine</property>\n' +
+      '      <property name="transition.rect">0=' + rect(0) + ';' + out + '=' + rect(1) + '</property>\n' +
+      '      <property name="transition.distort">0</property>\n' +
+      '      <property name="transition.fix_rotate_x">0</property>\n' +
+      '      <property name="kdenlive:filter_name">Position and Zoom</property>\n' +
+      '    </filter>\n' +
+      '  </producer>'
+    );
+    entries.push('    <entry producer="' + pid + '" in="0" out="' + out + '"/>');
+    frame += durFrames;
+  }
+  const xml =
+    '<?xml version="1.0" standalone="no"?>\n' +
+    '<mlt LC_NUMERIC="C" version="7.22.0" title="' + xmlEsc(pr.name + ' — ' + (ch.title || 'فصل ' + ch.number)) + '" producer="main_bin">\n' +
+    '  <profile description="KIRA ' + W + 'x' + H + ' ' + FPS + ' fps" width="' + W + '" height="' + H + '" progressive="1" sample_aspect_num="1" sample_aspect_den="1" display_aspect_num="' + (portrait ? 9 : 16) + '" display_aspect_den="' + (portrait ? 16 : 9) + '" frame_rate_num="' + FPS + '" frame_rate_den="1" colorspace="709"/>\n' +
+    producers.join('\n') + '\n' +
+    '  <playlist id="main_bin">\n' +
+    '    <property name="kdenlive:docproperties.decimalPoint">.</property>\n' +
+    '    <property name="kdenlive:docproperties.version">1.1</property>\n' +
+    '    <property name="xml_retain">1</property>\n' +
+    '  </playlist>\n' +
+    '  <playlist id="playlist0">\n' +
+    entries.join('\n') + '\n' +
+    '  </playlist>\n' +
+    '  <tractor id="tractor0" in="0" out="' + (frame - 1) + '">\n' +
+    '    <property name="kdenlive:projectTractor">1</property>\n' +
+    '    <track producer="playlist0"/>\n' +
+    '  </tractor>\n' +
+    '</mlt>\n';
+  files.push({ name: 'chapter-' + (ch.number || '1') + '.kdenlive', data: new TextEncoder().encode(xml) });
+  const blob = zipStore(files);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'kira-kdenlive-ch' + (ch.number || '1') + '.zip';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+  window.__lastMlt = xml;
+  openModal('تصدير Kdenlive',
+    '<p>تم تجهيز ملف ZIP فيه مشروع Kdenlive + ' + (files.length - 1) + ' صورة، والمدة ' + (frame / FPS).toFixed(1) + ' ثانية على ' + FPS + ' إطار/ثانية.</p>' +
+    '<p class="hint">فك الـZIP وافتح ملف <b>.kdenlive</b> — الصور مساراتها نسبية جوه نفس المجلد.</p>' +
+    '<pre id="mltOut">' + esc(xml.slice(0, 1400)) + '…</pre>',
+    '<button class="btn btn-primary btn-sm" id="dlMlt">تنزيل تاني</button>');
+  const dl = $('#dlMlt');
+  if (dl) dl.onclick = () => { a.click(); };
+}
+
+/* =========================================================
+   محرّك التعلّم من عرض كيرا: يسجّل قراراته ويطبّقها تلقائيًا
+   ========================================================= */
+function prof(p) {
+  if (!p.profile) p.profile = { edits: 0, durations: {}, modes: {}, transitions: {}, zoomEnds: [], zoomStarts: [], order: 0 };
+  const pf = p.profile;
+  if (!pf.durations) pf.durations = {};
+  if (!pf.modes) pf.modes = {};
+  if (!pf.transitions) pf.transitions = {};
+  if (!pf.zoomEnds) pf.zoomEnds = [];
+  if (!pf.zoomStarts) pf.zoomStarts = [];
+  return pf;
+}
+function topKey(o) {
+  let best = null, n = -1;
+  Object.keys(o || {}).forEach(k => { if (o[k] > n) { n = o[k]; best = k; } });
+  return best;
+}
+async function learn(field, value) {
+  const p = curProject();
+  if (!p) return;
+  const pf = prof(p);
+  if (field === 'duration') { const k = String(Math.round(Number(value) * 2) / 2); pf.durations[k] = (pf.durations[k] || 0) + 1; }
+  else if (field === 'mode') pf.modes[value] = (pf.modes[value] || 0) + 1;
+  else if (field === 'transition') pf.transitions[value] = (pf.transitions[value] || 0) + 1;
+  else if (field === 'zoomEnd') { pf.zoomEnds.push(Number(value)); if (pf.zoomEnds.length > 60) pf.zoomEnds.shift(); }
+  else if (field === 'zoomStart') { pf.zoomStarts.push(Number(value)); if (pf.zoomStarts.length > 60) pf.zoomStarts.shift(); }
+  else if (field === 'order') pf.order = (pf.order || 0) + 1;
+  pf.edits = (pf.edits || 0) + 1;
+  await saveProject();
+  renderLearn();
+}
+function styleOf(p) {
+  const pf = (p && p.profile) || {};
+  const avg = a => (a && a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+  const zs = avg(pf.zoomStarts), ze = avg(pf.zoomEnds);
+  return {
+    edits: pf.edits || 0,
+    duration: topKey(pf.durations) != null ? Number(topKey(pf.durations)) : null,
+    mode: topKey(pf.modes) || null,
+    transition: topKey(pf.transitions) || null,
+    zoomStart: zs != null ? Math.round(zs * 100) / 100 : 1,
+    zoomEnd: ze != null ? Math.round(ze * 100) / 100 : 1.08,
+    order: pf.order || 0
+  };
+}
+function applyStyle(ch, st) {
+  let n = 0;
+  ch.panels.forEach(p => {
+    if (st.duration) p.duration = st.duration;
+    if (st.mode) p.mode = st.mode;
+    if (st.transition) p.transition = st.transition;
+    p.zoomStart = st.zoomStart || 1;
+    p.zoomEnd = st.zoomEnd || 1.08;
+    n++;
+  });
+  return n;
+}
+function showBanner(text, onUndo) {
+  const b = $('#banner');
+  if (!b) return;
+  b.hidden = false;
+  b.innerHTML = '<span class="banner-text">' + esc(text) + '</span>' +
+    (onUndo ? '<button class="btn btn-sm" id="bannerUndo">تراجع</button>' : '') +
+    '<button class="btn btn-ghost btn-sm" id="bannerClose">✕</button>';
+  const c = $('#bannerClose'); if (c) c.onclick = () => { b.hidden = true; };
+  const u = $('#bannerUndo'); if (u) u.onclick = async () => { await onUndo(); b.hidden = true; };
+  clearTimeout(showBanner._t);
+  showBanner._t = setTimeout(() => { b.hidden = true; }, 20000);
+}
+async function autoApplyStyle(ch) {
+  const p = curProject();
+  if (!p || !ch || !ch.panels.length) return false;
+  const st = styleOf(p);
+  if (st.edits < 5) return false;
+  const snap = ch.panels.map(x => ({ id: x.id, duration: x.duration, mode: x.mode, transition: x.transition, zoomStart: x.zoomStart, zoomEnd: x.zoomEnd }));
+  const n = applyStyle(ch, st);
+  await saveChapter();
+  showBanner('طبّقت طريقتك على ' + n + ' لوحة — مدة ' + (st.duration || '—') + 'ث · ' +
+    (MODES[st.mode] || '—') + ' · انتقال ' + (TRANS[st.transition] || '—') + ' · تكبير حتى ' + st.zoomEnd + '×',
+    async () => {
+      snap.forEach(s => { const q = ch.panels.find(x => x.id === s.id); if (q) Object.assign(q, s); });
+      await saveChapter(); renderAll();
+    });
+  return true;
+}
+async function learnFromChapter() {
+  const ch = curChapter(), p = curProject();
+  if (!ch || !p || !ch.panels.length) { openModal('تعلّم من عرضي', '<p>افتح فصلًا فيه لوحات الأول.</p>'); return; }
+  const pf = prof(p);
+  ch.panels.forEach(x => {
+    const k = String(Math.round((Number(x.duration) || 5) * 2) / 2);
+    pf.durations[k] = (pf.durations[k] || 0) + 1;
+    pf.modes[x.mode] = (pf.modes[x.mode] || 0) + 1;
+    pf.transitions[x.transition] = (pf.transitions[x.transition] || 0) + 1;
+    pf.zoomEnds.push(Number(x.zoomEnd) || 1.08);
+    pf.zoomStarts.push(Number(x.zoomStart) || 1);
+    pf.edits = (pf.edits || 0) + 1;
+  });
+  await saveProject();
+  renderLearn();
+  const st = styleOf(p);
+  showBanner('اتعلّمت من ' + ch.panels.length + ' لوحة في «' + (ch.title || 'فصل ' + ch.number) + '» — هطبّقها على الفصل الجاي');
+  openModal('تعلّم من عرضي',
+    '<p>سجّلت قراراتك في ' + ch.panels.length + ' لوحة وحوّلتها لقواعد:</p>' +
+    '<ul style="margin:8px 18px;font-size:13px;line-height:2">' +
+    '<li>مدة اللوحة: <b>' + (st.duration || '—') + ' ثانية</b></li>' +
+    '<li>طريقة العرض: <b>' + (MODES[st.mode] || '—') + '</b></li>' +
+    '<li>الانتقال: <b>' + (TRANS[st.transition] || '—') + '</b></li>' +
+    '<li>التكبير: من <b>' + st.zoomStart + '×</b> إلى <b>' + st.zoomEnd + '×</b></li>' +
+    '<li>عدد قراراتك المسجّلة: <b>' + st.edits + '</b></li></ul>' +
+    '<p class="hint">أي فصل جديد تستورده هياخد القواعد دي تلقائيًا، وتقدر تعدّل بعدها.</p>');
+}
+function renderLearn() {
+  const box = $('#learnStatus');
+  if (!box) return;
+  const p = curProject();
+  if (!p) { box.innerHTML = '<span class="hint">اختر مشروعًا.</span>'; return; }
+  const st = styleOf(p);
+  if (st.edits < 5) {
+    box.innerHTML = '<div class="hint">لسه بتعلّم — سجّلت <b>' + st.edits + '</b> قرار. عدّل مدة/طريقة عرض/انتقال في ٥ لوحات على الأقل، أو اضغط «تعلّم من هذا الفصل».</div>';
+    return;
+  }
+  box.innerHTML =
+    '<div class="learn-grid">' +
+    '<div><small>مدة اللوحة</small><b>' + (st.duration || '—') + ' ث</b></div>' +
+    '<div><small>طريقة العرض</small><b>' + (MODES[st.mode] || '—') + '</b></div>' +
+    '<div><small>الانتقال</small><b>' + (TRANS[st.transition] || '—') + '</b></div>' +
+    '<div><small>التكبير</small><b>' + st.zoomStart + '× → ' + st.zoomEnd + '×</b></div>' +
+    '</div>' +
+    '<div class="hint">اتعلّمت من <b>' + st.edits + '</b> قرار' + (st.order ? ' + ' + st.order + ' إعادة ترتيب' : '') + '.</div>';
+}

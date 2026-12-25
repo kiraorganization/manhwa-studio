@@ -9,6 +9,8 @@
 </head>
 <body>
 
+<div class="banner" id="banner" hidden></div>
+
 <header class="topbar">
   <div class="brand">
     <span class="brand-mark">K</span>
@@ -110,8 +112,11 @@
 
     <section class="card">
       <div class="card-head"><h2>قواعد التعلم</h2><span class="chip chip-soft" id="ruleCount">0</span></div>
-      <p class="hint">التعديلات تتحول إلى قواعد تقترحها الأداة، وأنت تعتمدها أو تتجاهلها.</p>
-      <button class="btn btn-ghost btn-sm" id="proposeRuleBtn">اقترح قاعدة من التعديلات</button>
+      <div id="learnStatus"></div>
+      <div class="learn-actions">
+        <button class="btn btn-primary btn-sm" id="learnChapterBtn">تعلّم من هذا الفصل</button>
+        <button class="btn btn-ghost btn-sm" id="proposeRuleBtn">حوّل لعبارات</button>
+      </div>
       <ul class="list list-rules" id="ruleList"></ul>
     </section>
 
@@ -125,6 +130,7 @@
       <div class="export-actions">
         <button class="btn btn-primary btn-sm" id="exportChapterBtn">تصدير Timeline JSON</button>
         <button class="btn btn-ghost btn-sm" id="exportProjectBtn">تصدير المشروع كامل</button>
+        <button class="btn btn-primary btn-sm" id="exportKdenliveBtn">تصدير Kdenlive (ZIP)</button>
       </div>
       <p class="hint">الحفظ تلقائي في IndexedDB على هذا الجهاز.</p>
     </section>

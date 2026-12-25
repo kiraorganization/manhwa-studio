@@ -269,3 +269,19 @@ small{font-size:11px;color:var(--txt-dim)}
   .flow-step{padding:6px 9px;font-size:11.5px}
   .time{font-size:11px}
 }
+
+/* ---------- التعلّم + البانر ---------- */
+.learn-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.learn-grid div{background:rgba(139,92,246,.10);border:1px solid rgba(139,92,246,.25);border-radius:10px;padding:7px 9px}
+.learn-grid small{display:block;font-size:10.5px;color:var(--txt-dim)}
+.learn-grid b{font-size:12.5px;color:#fff}
+.learn-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.banner{
+  position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:80;
+  display:flex;align-items:center;gap:10px;max-width:min(760px,94vw);
+  padding:10px 14px;border-radius:12px;border:1px solid rgba(139,92,246,.55);
+  background:linear-gradient(180deg,rgba(139,92,246,.95),rgba(91,33,182,.95));
+  color:#fff;font-size:12.5px;box-shadow:0 18px 45px rgba(0,0,0,.55);
+}
+.banner[hidden]{display:none}
+.banner-text{flex:1}
